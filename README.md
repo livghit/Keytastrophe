@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/branding/keytastrophe-cover.png" alt="Keytastrophe — every key you press, live on screen." width="100%" />
+</p>
+
 # Keytastrophe
 
 **Every key you press, live on screen.**
@@ -22,8 +26,12 @@ Because watching a rolling feed of every key you press is somewhere between a ke
 ## Features
 
 - Global keystroke capture while the app is running.
-- Live rolling display of the last 30 keys.
-- Human-readable names for special keys and modifiers: `Space`, `Return`, `Command`, `Shift`, arrows, function keys, and more.
+- A small, always-on-top floating window that shows your most recent keys (5 by default).
+- Lives in the menu bar on macOS (system tray on Windows and Linux) with no Dock icon. The menu shows or hides the window, pauses capture, opens Settings, and quits.
+- Settings window: number of keys shown (3–10), show/hide the window, move it back to the bottom center, pause capture, and launch at login.
+- Native Liquid Glass material on macOS 26+ (HUD material on older macOS), following light and dark mode.
+- Mac keyboard symbols for special keys and modifiers: `⌘`, `⇧`, `⌥`, `⌃`, `↩`, `⌫`, `⇥`, `esc`, arrows, function keys, and more.
+- Drag the window anywhere; hover it to reveal a button that hides it.
 - Native macOS `CGEventTap` backend.
 - Automatically re-enables the macOS event tap if the system disables it.
 - Errors are shown in the UI and printed to the terminal.
@@ -36,8 +44,10 @@ Keytastrophe listens to **every keystroke system-wide** while it is running. Tha
 - Keystrokes are streamed only to the local app UI.
 - Keystrokes are **not** written to disk.
 - Keystrokes are **not** sent over the network.
-- The UI keeps a small in-memory buffer of the last 30 keys.
-- Quit the app when entering passwords or other sensitive information, and don't leave it running if you don't want your typing visible.
+- The UI keeps a small in-memory buffer of the last few keys (3–10, 5 by default).
+- **Pause Capture** in the menu bar drops keystrokes before they reach the UI and clears the window.
+- The only things written to disk are how many keys to show (`settings.json` in the app's config folder) and, if you turn on **Launch at login**, the OS login item.
+- Pause capture or quit the app when entering passwords or other sensitive information, and don't leave it running if you don't want your typing visible.
 
 Please do not use Keytastrophe to monitor another person's input without their knowledge and consent. Depending on where you live, that can be illegal.
 
@@ -90,7 +100,7 @@ macOS will not deliver global keystrokes until you allow it. If the app opens bu
    - Release builds: add `Keytastrophe.app`.
 4. Quit and restart the app.
 
-If the status line says **"Could not create the keyboard event tap"**, permissions are the usual suspect. The terminal output also prints a `[keytastrophe]` message with details.
+If the window says **"Could not create the keyboard event tap"**, permissions are the usual suspect. The terminal output also prints a `[keytastrophe]` message with details.
 
 ## How it works
 
@@ -98,14 +108,26 @@ If the status line says **"Could not create the keyboard event tap"**, permissio
 2. Rust spawns a dedicated OS listener thread and streams key names back over the channel. The command returns immediately.
 3. On macOS, the listener is a listen-only `CGEventTap` that reads characters with `CGEventKeyboardGetUnicodeString`.
 4. On Windows and Linux, the listener uses [`rdev`](https://github.com/Narsil/rdev).
-5. The frontend renders the last 30 keys and shows any listener errors.
+5. The frontend renders the most recent keys as keycaps in a floating window and shows any listener errors.
+6. Settings live in Rust. Changes from the menu bar or the settings window update the tray menu and are broadcast to both windows as a `settings-changed` event.
 
 A quick map of the code:
 
 | Path | What lives there |
 | --- | --- |
-| `src/App.vue` | Channel setup, status line, and key display |
-| `src-tauri/src/lib.rs` | Tauri command, managed state, macOS and fallback listeners |
+| `src/HudWindow.vue` | Floating window: keycaps, status messages, drag and hide |
+| `src/SettingsWindow.vue` | Settings window |
+| `src/composables/useSettings.ts` | Live settings and the commands that change them |
+| `src/keycaps.ts` | Maps key names to keycap symbols |
+| `src/composables/useKeystrokeStream.ts` | Channel lifecycle and key buffer |
+| `src/styles.css` | Light/dark color tokens and base styles |
+| `src-tauri/src/lib.rs` | Tauri builder and app setup |
+| `src-tauri/src/settings.rs` | Settings state, persistence, and commands |
+| `src-tauri/src/tray.rs` | Menu bar / system tray icon and menu |
+| `src-tauri/src/windows.rs` | Floating window size and placement; opens the settings window |
+| `src-tauri/src/keystroke.rs` | Stream state, command, and event helpers |
+| `src-tauri/src/listener/macos.rs` | macOS `CGEventTap` backend and key names |
+| `src-tauri/src/listener/rdev_backend.rs` | Windows/Linux `rdev` backend |
 | `src-tauri/tauri.conf.json` | App name, identifier, and window config |
 | `src-tauri/Cargo.toml` | Rust dependencies, including platform-specific ones |
 
@@ -132,7 +154,7 @@ cargo check --manifest-path src-tauri/Cargo.toml
 
 - [ ] Test on Windows.
 - [ ] Test on Linux and investigate Wayland support.
-- [ ] Add pause/resume for capture.
+- [x] Add pause/resume for capture.
 - [ ] Add a first-run permissions onboarding screen.
 - [ ] Add a proper app icon.
 - [ ] Add signed and notarized macOS builds.

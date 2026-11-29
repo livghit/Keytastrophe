@@ -12,9 +12,28 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Keytastrophe",
-        "width": 800,
-        "height": 600
+        "width": 336,
+        "height": 76,
+        "resizable": false,
+        "maximizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": true,
+        "alwaysOnTop": true,
+        "visibleOnAllWorkspaces": true,
+        "skipTaskbar": true,
+        "acceptFirstMouse": true,
+        "visible": false,
+        "windowEffects": {
+          "effects": [
+            "liquidGlassRegular",
+            "hudWindow"
+          ],
+          "state": "active",
+          "radius": 25
+        }
       }
     ],
     "security": {

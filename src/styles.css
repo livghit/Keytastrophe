@@ -1,0 +1,82 @@
+:root {
+  color-scheme: light dark;
+
+  /* Label colors tuned to sit on Liquid Glass / HUD material. */
+  --label: rgba(0, 0, 0, 0.85);
+  --label-secondary: rgba(0, 0, 0, 0.5);
+  --keycap-fill: rgba(255, 255, 255, 0.72);
+  --keycap-edge: rgba(0, 0, 0, 0.08);
+  --keycap-highlight: rgba(255, 255, 255, 0.9);
+  --keycap-shadow: 0 1px 1px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
+  --danger: #ff3b30;
+  --focus-ring: #007aff;
+
+  /* Used where the OS can't draw a native material behind the window. */
+  --hud-fallback: rgba(246, 246, 246, 0.94);
+  --hud-stroke: rgba(0, 0, 0, 0.12);
+
+  /* Settings window. */
+  --window-bg: #ececec;
+  --group-bg: rgba(0, 0, 0, 0.035);
+  --group-border: rgba(0, 0, 0, 0.06);
+  --separator: rgba(0, 0, 0, 0.1);
+
+  font-family:
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica,
+    Arial, sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --label: rgba(255, 255, 255, 0.92);
+    --label-secondary: rgba(255, 255, 255, 0.55);
+    --keycap-fill: rgba(255, 255, 255, 0.14);
+    --keycap-edge: rgba(255, 255, 255, 0.08);
+    --keycap-highlight: rgba(255, 255, 255, 0.22);
+    --keycap-shadow: 0 1px 1px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.2);
+    --danger: #ff453a;
+    --focus-ring: #0a84ff;
+
+    --hud-fallback: rgba(30, 30, 32, 0.94);
+    --hud-stroke: rgba(255, 255, 255, 0.12);
+
+    --window-bg: #1e1e1e;
+    --group-bg: rgba(255, 255, 255, 0.05);
+    --group-border: rgba(255, 255, 255, 0.07);
+    --separator: rgba(255, 255, 255, 0.1);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* The floating window is transparent; the HUD draws its own surface. */
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+:root[data-window="settings"] body {
+  background: var(--window-bg);
+}
+
+body {
+  color: var(--label);
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+button {
+  font: inherit;
+}
