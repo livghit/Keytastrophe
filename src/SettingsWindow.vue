@@ -1,250 +1,1509 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from "vue";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import {
-  DEFAULT_KEY_COUNT,
-  KEY_COUNT_OPTIONS,
+  AUTO_HIDE_OPTIONS,
+  DEFAULT_SETTINGS,
+  HUD_SIZE_OPTIONS,
   settingsCommands,
-  useSettings,
+  useSettingsState,
+  type HudPositionPreset,
+  type HudSize,
+  type KeyLabelStyle,
+  type PermissionStatus,
+  type PermissionTarget,
+  type PlatformName,
+  type Settings,
+  type SettingsPatch,
 } from "./composables/useSettings";
+import { useTheme } from "./composables/useTheme";
+import {
+  DEFAULT_DARK_THEME_ID,
+  DEFAULT_LIGHT_THEME_ID,
+} from "./themes/registry";
+import type {
+  ThemeAppearance,
+  ThemeDefinition,
+  ThemeEntry,
+} from "./themes/schema";
+import ThemeEditorModal from "./components/ThemeEditorModal.vue";
+import ThemeGallery from "./components/ThemeGallery.vue";
+import ThemePreview from "./components/ThemePreview.vue";
+import AppButton from "./components/ui/AppButton.vue";
+import AppSegmented, {
+  type SegmentedOption,
+} from "./components/ui/AppSegmented.vue";
+import AppSelect from "./components/ui/AppSelect.vue";
+import AppSlider from "./components/ui/AppSlider.vue";
+import AppSwitch from "./components/ui/AppSwitch.vue";
 
-const settings = useSettings();
+type SettingsTab = "themes" | "hud" | "general" | "about";
+
+const APP_VERSION = "1.0.0";
+
+const NAV_TABS: readonly { id: SettingsTab; label: string }[] = [
+  { id: "themes", label: "Themes" },
+  { id: "hud", label: "HUD" },
+  { id: "general", label: "General & Capture" },
+  { id: "about", label: "About" },
+];
+
+const LABEL_STYLE_SEGMENTS: readonly SegmentedOption<KeyLabelStyle>[] = [
+  { value: "auto", label: "Auto" },
+  { value: "symbols", label: "Symbols" },
+  { value: "text", label: "Text" },
+];
+
+const POSITION_GRID: readonly {
+  value: HudPositionPreset;
+  label: string;
+  short: string;
+}[] = [
+  { value: "top-left", label: "Top Left", short: "TL" },
+  { value: "top-center", label: "Top Center", short: "TC" },
+  { value: "top-right", label: "Top Right", short: "TR" },
+  { value: "bottom-left", label: "Bottom Left", short: "BL" },
+  { value: "bottom-center", label: "Bottom Center", short: "BC" },
+  { value: "bottom-right", label: "Bottom Right", short: "BR" },
+];
+
+const {
+  settings,
+  error: settingsError,
+  loading: settingsLoading,
+  refresh: refreshSettings,
+} = useSettingsState();
+
+const {
+  allThemes,
+  customThemeErrors,
+  themesDir,
+  activeTheme,
+  resolvedActiveTheme,
+  systemAppearance,
+  refreshCustomThemes,
+  saveCustomTheme,
+  deleteCustomTheme,
+  openThemesFolder,
+  importThemeJson,
+  exportThemeJson,
+} = useTheme({ settings, syncNativeSurface: false });
+
+const activeTab = ref<SettingsTab>("themes");
+const tabButtonRefs = ref<HTMLButtonElement[]>([]);
+const actionError = ref<string | null>(null);
+const dismissSettingsError = ref(false);
+const pendingKeys = ref<Set<string>>(new Set());
+
+// Launch at login
 const launchAtLogin = ref(false);
 const launchAtLoginReady = ref(false);
-const errorMessage = ref<string | null>(null);
-const page = ref<HTMLElement | null>(null);
-const appWindow = getCurrentWindow();
 
-onMounted(async () => {
-  try {
-    launchAtLogin.value = await isEnabled();
-    launchAtLoginReady.value = true;
-  } catch (cause) {
-    report("Couldn't check the login item", cause);
+// Platform & macOS permissions
+function readInitialPlatform(): PlatformName {
+  if (typeof document !== "undefined") {
+    const attr = document.documentElement.dataset.platform;
+    if (attr === "macos" || attr === "windows" || attr === "linux") {
+      return attr;
+    }
   }
+  return "macos";
+}
 
-  await revealWindow();
+const platform = ref<PlatformName>(readInitialPlatform());
+const permissions = ref<PermissionStatus | null>(null);
+const permissionsLoading = ref(false);
+
+// Smooth live slider drafts (update ThemePreview at 60fps; commit on release)
+const draftKeyCount = ref<number>(DEFAULT_SETTINGS.keyCount);
+const draftHudOpacity = ref<number>(DEFAULT_SETTINGS.hudOpacity);
+
+// Reset confirmation & inline status
+const confirmingReset = ref(false);
+const resetPositionDone = ref(false);
+let resetPositionTimer: ReturnType<typeof setTimeout> | undefined;
+
+// Theme editor modal state
+const editorOpen = ref(false);
+const editorMode = ref<"create" | "edit" | "duplicate">("create");
+const editorInitialTheme = ref<ThemeDefinition | null>(null);
+
+const currentSettings = computed<Settings>(
+  () => settings.value ?? DEFAULT_SETTINGS,
+);
+const controlsDisabled = computed(() => !settings.value);
+const traySurfaceName = computed(() =>
+  platform.value === "macos" ? "menu bar" : "system tray",
+);
+
+const visibleBannerError = computed(() => {
+  if (actionError.value) {
+    return actionError.value;
+  }
+  if (!dismissSettingsError.value && settingsError.value) {
+    return settingsError.value;
+  }
+  return null;
 });
 
-// An error line changes the page height.
-watch(errorMessage, async () => {
-  await nextTick();
-  await fitWindowToPage();
+const initialLoadFailed = computed(
+  () => !settings.value && !settingsLoading.value && Boolean(settingsError.value),
+);
+
+const existingThemeIds = computed(() =>
+  allThemes.value.map((entry) => entry.definition.id),
+);
+
+const keyLabelPreviewHint = computed(() => {
+  const style = currentSettings.value.keyLabelStyle;
+  if (style === "symbols") {
+    return "Always renders Mac-style glyphs (⌘ ⇧ ⌥ ↩ ⌫).";
+  }
+  if (style === "text") {
+    return platform.value === "macos"
+      ? "Always renders readable text labels (Cmd Shift Opt Enter Bksp)."
+      : "Always renders readable text labels (Ctrl Shift Alt Enter Bksp).";
+  }
+  return platform.value === "macos"
+    ? "Uses symbols on macOS (⌘ ⇧ ⌥) and native text labels on Windows & Linux."
+    : "Uses native text labels on this OS and symbols on macOS.";
 });
 
-/** The window opens hidden: size it to the page first, then show it. */
-async function revealWindow() {
-  await nextTick();
-  await fitWindowToPage();
-  try {
-    await appWindow.center();
-  } catch (cause) {
-    console.error("Could not center the settings window:", cause);
+watch(
+  settings,
+  (next) => {
+    if (!next) {
+      return;
+    }
+    draftKeyCount.value = next.keyCount;
+    draftHudOpacity.value = next.hudOpacity;
+    dismissSettingsError.value = false;
+  },
+  { immediate: true },
+);
+
+watch(settingsError, (err) => {
+  if (err) {
+    dismissSettingsError.value = false;
   }
-  // Show it even if sizing failed, so it never stays invisible.
+});
+
+function formatCause(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+function isPending(key: string): boolean {
+  return pendingKeys.value.has(key);
+}
+
+function setPending(key: string, active: boolean) {
+  const next = new Set(pendingKeys.value);
+  if (active) {
+    next.add(key);
+  } else {
+    next.delete(key);
+  }
+  pendingKeys.value = next;
+}
+
+/**
+ * Serializes per-key async operations so rapid double-clicks can never race.
+ */
+async function runGuarded(
+  key: string,
+  operation: () => Promise<unknown>,
+  failurePrefix: string,
+): Promise<boolean> {
+  if (isPending(key)) {
+    return false;
+  }
+  setPending(key, true);
   try {
-    await appWindow.show();
-    await appWindow.setFocus();
+    await operation();
+    actionError.value = null;
+    return true;
   } catch (cause) {
-    console.error("Could not show the settings window:", cause);
+    actionError.value = `${failurePrefix}: ${formatCause(cause)}`;
+    console.error(failurePrefix, cause);
+    return false;
+  } finally {
+    setPending(key, false);
   }
 }
 
-async function fitWindowToPage() {
-  if (!page.value) {
-    return;
+async function patchSettings(
+  key: string,
+  patch: SettingsPatch,
+  failurePrefix: string,
+): Promise<boolean> {
+  if (!settings.value) {
+    return false;
   }
-
-  const { width, height } = page.value.getBoundingClientRect();
-  try {
-    await appWindow.setSize(
-      new LogicalSize(Math.ceil(width), Math.ceil(height)),
-    );
-  } catch (cause) {
-    console.error("Could not size the settings window:", cause);
-  }
-}
-
-function report(failure: string, cause: unknown) {
-  errorMessage.value = `${failure}: ${cause}`;
-  console.error(failure, cause);
-}
-
-/** Runs a change; on failure, puts the control back and explains why. */
-async function attempt(
-  action: () => Promise<unknown>,
-  failure: string,
-  revert: () => void,
-) {
-  try {
-    await action();
-    errorMessage.value = null;
-  } catch (cause) {
-    revert();
-    report(failure, cause);
-  }
-}
-
-function onToggleWindow(event: Event) {
-  const input = event.target as HTMLInputElement;
-  void attempt(
-    () => settingsCommands.setWindowVisible(input.checked),
-    "Couldn't show or hide the window",
-    () => (input.checked = !input.checked),
+  return runGuarded(
+    key,
+    () => settingsCommands.updateSettings(patch),
+    failurePrefix,
   );
 }
 
-function onKeyCountChange(event: Event) {
-  const select = event.target as HTMLSelectElement;
-  void attempt(
-    () => settingsCommands.setKeyCount(Number(select.value)),
-    "Couldn't change the number of keys",
-    () => (select.value = String(settings.value?.keyCount ?? DEFAULT_KEY_COUNT)),
+function onDismissError() {
+  if (actionError.value) {
+    actionError.value = null;
+  } else {
+    dismissSettingsError.value = true;
+  }
+}
+
+async function onRetryLoad() {
+  actionError.value = null;
+  dismissSettingsError.value = false;
+  await refreshSettings();
+}
+
+function setTabButtonRef(el: unknown, index: number) {
+  if (el instanceof HTMLButtonElement) {
+    tabButtonRefs.value[index] = el;
+  }
+}
+
+function onTabKeydown(event: KeyboardEvent, index: number) {
+  let nextIndex = index;
+  if (event.key === "ArrowRight") {
+    nextIndex = (index + 1) % NAV_TABS.length;
+  } else if (event.key === "ArrowLeft") {
+    nextIndex = (index - 1 + NAV_TABS.length) % NAV_TABS.length;
+  } else if (event.key === "Home") {
+    nextIndex = 0;
+  } else if (event.key === "End") {
+    nextIndex = NAV_TABS.length - 1;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  const nextTab = NAV_TABS[nextIndex];
+  if (nextTab) {
+    activeTab.value = nextTab.id;
+    tabButtonRefs.value[nextIndex]?.focus();
+  }
+}
+
+function onDeletedTheme(deletedId: string) {
+  if (!settings.value) {
+    return;
+  }
+  const patch: SettingsPatch = {};
+  if (settings.value.themeId === deletedId) {
+    patch.themeId = DEFAULT_DARK_THEME_ID;
+  }
+  if (settings.value.lightThemeId === deletedId) {
+    patch.lightThemeId = DEFAULT_LIGHT_THEME_ID;
+  }
+  if (settings.value.darkThemeId === deletedId) {
+    patch.darkThemeId = DEFAULT_DARK_THEME_ID;
+  }
+  if (Object.keys(patch).length > 0) {
+    void patchSettings("theme", patch, "Could not fall back to default theme");
+  }
+}
+
+// ── Theme actions ────────────────────────────────────────────────────────
+
+function onToggleSyncWithSystem(value: boolean) {
+  void patchSettings(
+    "syncThemeWithSystem",
+    { syncThemeWithSystem: value },
+    "Could not update system appearance sync",
+  );
+}
+
+function onSelectTheme(entry: ThemeEntry) {
+  const id = entry.definition.id;
+  if (currentSettings.value.syncThemeWithSystem) {
+    const patch: SettingsPatch =
+      entry.definition.appearance === "light"
+        ? { lightThemeId: id }
+        : { darkThemeId: id };
+    void patchSettings("theme", patch, "Could not assign theme");
+    return;
+  }
+  void patchSettings("theme", { themeId: id }, "Could not switch theme");
+}
+
+function onAssignThemeSlot(slot: ThemeAppearance, id: string) {
+  const patch: SettingsPatch =
+    slot === "light" ? { lightThemeId: id } : { darkThemeId: id };
+  void patchSettings(`slot-${slot}`, patch, `Could not update ${slot} theme`);
+}
+
+function openCreateThemeModal() {
+  editorMode.value = "create";
+  editorInitialTheme.value = null;
+  editorOpen.value = true;
+}
+
+function openDuplicateThemeModal(entry: ThemeEntry) {
+  editorMode.value = "duplicate";
+  editorInitialTheme.value = entry.definition;
+  editorOpen.value = true;
+}
+
+function openEditThemeModal(entry: ThemeEntry) {
+  editorMode.value = "edit";
+  editorInitialTheme.value = entry.definition;
+  editorOpen.value = true;
+}
+
+async function onEditorSaved(payload: { entry: ThemeEntry; apply: boolean }) {
+  editorOpen.value = false;
+  if (!payload.apply || !settings.value) {
+    return;
+  }
+
+  const { id, appearance } = payload.entry.definition;
+  if (!currentSettings.value.syncThemeWithSystem) {
+    await patchSettings("theme", { themeId: id }, "Could not apply saved theme");
+    return;
+  }
+
+  // If system sync is active and the saved theme matches current OS appearance,
+  // assign it to the active slot; otherwise switch directly so "Save & Apply"
+  // always produces immediate visible feedback.
+  if (appearance === systemAppearance.value) {
+    const patch: SettingsPatch =
+      appearance === "light" ? { lightThemeId: id } : { darkThemeId: id };
+    await patchSettings("theme", patch, "Could not apply saved theme");
+  } else {
+    await patchSettings(
+      "theme",
+      { syncThemeWithSystem: false, themeId: id },
+      "Could not apply saved theme",
+    );
+  }
+}
+
+// ── HUD actions ──────────────────────────────────────────────────────────
+
+function onToggleShowHud(value: boolean) {
+  void patchSettings(
+    "windowVisible",
+    { windowVisible: value },
+    "Could not update HUD visibility",
+  );
+}
+
+function onToggleClickThrough(value: boolean) {
+  void patchSettings(
+    "clickThrough",
+    { clickThrough: value },
+    "Could not update HUD lock state",
+  );
+}
+
+function onChangeHudSize(value: HudSize) {
+  void patchSettings(
+    "hudSize",
+    { hudSize: value },
+    "Could not change HUD size",
+  );
+}
+
+function onCommitKeyCount(value: number) {
+  const clamped = Math.max(3, Math.min(10, Math.round(value)));
+  draftKeyCount.value = clamped;
+  void patchSettings(
+    "keyCount",
+    { keyCount: clamped },
+    "Could not change key count",
+  ).then((ok) => {
+    if (!ok && settings.value) {
+      draftKeyCount.value = settings.value.keyCount;
+    }
+  });
+}
+
+function onCommitHudOpacity(value: number) {
+  const normalized = Math.max(0.4, Math.min(1, Number(value.toFixed(2))));
+  draftHudOpacity.value = normalized;
+  void patchSettings(
+    "hudOpacity",
+    { hudOpacity: normalized },
+    "Could not change HUD opacity",
+  ).then((ok) => {
+    if (!ok && settings.value) {
+      draftHudOpacity.value = settings.value.hudOpacity;
+    }
+  });
+}
+
+function onChangeAutoHide(value: number) {
+  void patchSettings(
+    "autoHideMs",
+    { autoHideMs: value },
+    "Could not update auto-clear timer",
+  );
+}
+
+function onSelectPosition(preset: HudPositionPreset) {
+  void patchSettings(
+    "hudPosition",
+    { hudPosition: preset },
+    "Could not update HUD position",
   );
 }
 
 function onResetPosition() {
-  void attempt(
-    () => settingsCommands.resetWindowPosition(),
-    "Couldn't move the window",
-    () => {},
-  );
-}
-
-function onTogglePause(event: Event) {
-  const input = event.target as HTMLInputElement;
-  void attempt(
-    () => settingsCommands.setPaused(input.checked),
-    "Couldn't change capture",
-    () => (input.checked = !input.checked),
-  );
-}
-
-function onToggleLaunchAtLogin(event: Event) {
-  const input = event.target as HTMLInputElement;
-  void attempt(
+  void runGuarded(
+    "resetPosition",
     async () => {
-      await (input.checked ? enable() : disable());
-      launchAtLogin.value = await isEnabled();
-      // The OS has the final say; reflect it even if it disagreed.
-      input.checked = launchAtLogin.value;
+      await settingsCommands.resetWindowPosition();
+      resetPositionDone.value = true;
+      clearTimeout(resetPositionTimer);
+      resetPositionTimer = setTimeout(() => {
+        resetPositionDone.value = false;
+      }, 1600);
     },
-    "Couldn't update the login item",
-    () => (input.checked = launchAtLogin.value),
+    "Could not reset HUD position",
   );
 }
+
+// ── General & Capture actions ────────────────────────────────────────────
+
+function onTogglePaused(value: boolean) {
+  void patchSettings(
+    "paused",
+    { paused: value },
+    "Could not change capture pause state",
+  );
+}
+
+function onToggleCollapseRepeats(value: boolean) {
+  void patchSettings(
+    "collapseRepeats",
+    { collapseRepeats: value },
+    "Could not update repeated-key collapsing",
+  );
+}
+
+function onToggleShowModifiers(value: boolean) {
+  void patchSettings(
+    "showModifiers",
+    { showModifiers: value },
+    "Could not update modifier key visibility",
+  );
+}
+
+function onChangeKeyLabelStyle(value: KeyLabelStyle) {
+  void patchSettings(
+    "keyLabelStyle",
+    { keyLabelStyle: value },
+    "Could not change key label style",
+  );
+}
+
+function onToggleShowOnStartup(value: boolean) {
+  void patchSettings(
+    "showOnStartup",
+    { showOnStartup: value },
+    "Could not update startup visibility",
+  );
+}
+
+function onToggleLaunchAtLogin(nextValue: boolean) {
+  void runGuarded(
+    "launchAtLogin",
+    async () => {
+      await (nextValue ? enable() : disable());
+      launchAtLogin.value = await isEnabled();
+    },
+    "Could not update Launch at Login",
+  );
+}
+
+// ── Permissions (macOS) ──────────────────────────────────────────────────
+
+async function refreshPermissions() {
+  if (permissionsLoading.value) {
+    return;
+  }
+  permissionsLoading.value = true;
+  try {
+    const status = await settingsCommands.checkPermissions();
+    permissions.value = status;
+    platform.value = status.platform;
+  } catch (cause) {
+    console.error("Could not check OS permissions:", cause);
+  } finally {
+    permissionsLoading.value = false;
+  }
+}
+
+function onRequestPermissions() {
+  void runGuarded(
+    "requestPermissions",
+    async () => {
+      const status = await settingsCommands.requestPermissions();
+      permissions.value = status;
+      platform.value = status.platform;
+    },
+    "Could not request macOS permissions",
+  );
+}
+
+function onOpenPermissionSettings(target: PermissionTarget) {
+  void runGuarded(
+    `openPerm-${target}`,
+    () => settingsCommands.openPermissionSettings(target),
+    "Could not open System Settings",
+  );
+}
+
+// ── About actions ────────────────────────────────────────────────────────
+
+function onOpenThemesFolderFromAbout() {
+  void runGuarded(
+    "openThemesFolder",
+    () => openThemesFolder(),
+    "Could not open themes folder",
+  );
+}
+
+function onConfirmResetAllSettings() {
+  void runGuarded(
+    "resetAllSettings",
+    async () => {
+      await settingsCommands.resetSettings();
+      confirmingReset.value = false;
+    },
+    "Could not reset settings",
+  );
+}
+
+function onWindowFocus() {
+  if (platform.value === "macos") {
+    void refreshPermissions();
+  }
+}
+
+onMounted(async () => {
+  window.addEventListener("focus", onWindowFocus);
+
+  // Reveal & focus the resizable window sized by Rust (680x620 centered).
+  try {
+    const appWindow = getCurrentWindow();
+    await appWindow.show();
+    await appWindow.setFocus();
+  } catch (cause) {
+    console.error("Could not focus settings window:", cause);
+  }
+
+  // Load Launch at Login status independently so failures don't block Settings.
+  try {
+    launchAtLogin.value = await isEnabled();
+    launchAtLoginReady.value = true;
+  } catch (cause) {
+    console.error("Could not check login item status:", cause);
+  }
+
+  await refreshPermissions();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("focus", onWindowFocus);
+  clearTimeout(resetPositionTimer);
+});
 </script>
 
 <template>
-  <main ref="page" class="settings">
-    <section class="section" aria-labelledby="window-heading">
-      <h2 id="window-heading">Floating Window</h2>
-      <div class="group">
-        <div class="row">
-          <label for="show-window">Show window</label>
-          <input
-            id="show-window"
-            type="checkbox"
-            switch
-            :checked="settings?.windowVisible ?? true"
-            :disabled="!settings"
-            @change="onToggleWindow"
-          />
-        </div>
+  <div class="settings-shell">
+    <!-- Sticky Header & Tab Bar -->
+    <header class="settings-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">⌘</span>
+        <span class="brand-name">Keytastrophe</span>
+      </div>
 
-        <div class="row">
-          <label for="key-count">Keys shown</label>
-          <select
-            id="key-count"
-            :value="settings?.keyCount ?? DEFAULT_KEY_COUNT"
-            :disabled="!settings"
-            @change="onKeyCountChange"
+      <nav class="tab-nav" role="tablist" aria-label="Settings sections">
+        <button
+          v-for="(tab, index) in NAV_TABS"
+          :id="`tab-${tab.id}`"
+          :key="tab.id"
+          :ref="(el) => setTabButtonRef(el, index)"
+          type="button"
+          role="tab"
+          class="tab-btn"
+          :class="{ 'is-active': activeTab === tab.id }"
+          :aria-selected="activeTab === tab.id"
+          :aria-controls="`panel-${tab.id}`"
+          :tabindex="activeTab === tab.id ? 0 : -1"
+          @click="activeTab = tab.id"
+          @keydown="onTabKeydown($event, index)"
+        >
+          {{ tab.label }}
+        </button>
+      </nav>
+    </header>
+
+    <!-- Main Scrollable Viewport -->
+    <main class="settings-main">
+      <!-- Dismissible Error Banner -->
+      <div
+        v-if="visibleBannerError"
+        class="error-banner"
+        role="alert"
+      >
+        <div class="error-banner-copy">
+          <span class="error-dot" aria-hidden="true">!</span>
+          <span>{{ visibleBannerError }}</span>
+        </div>
+        <div class="error-banner-actions">
+          <AppButton
+            v-if="initialLoadFailed"
+            size="sm"
+            variant="secondary"
+            :loading="settingsLoading"
+            @click="onRetryLoad"
           >
-            <option v-for="count in KEY_COUNT_OPTIONS" :key="count" :value="count">
-              {{ count }}
-            </option>
-          </select>
-        </div>
-
-        <div class="row">
-          <div class="row-label">
-            <span>Position</span>
-            <span class="row-detail">Drag the window to move it anywhere.</span>
-          </div>
-          <button type="button" @click="onResetPosition">
-            Move to Bottom Center
+            Retry
+          </AppButton>
+          <button
+            type="button"
+            class="error-dismiss"
+            aria-label="Dismiss error"
+            @click="onDismissError"
+          >
+            ×
           </button>
         </div>
       </div>
-    </section>
 
-    <section class="section" aria-labelledby="capture-heading">
-      <h2 id="capture-heading">Capture</h2>
-      <div class="group">
-        <div class="row">
-          <div class="row-label">
-            <label for="pause-capture">Pause capture</label>
-            <span id="pause-capture-detail" class="row-detail">
-              Stops listening and clears the window. Use it before typing a
-              password.
-            </span>
-          </div>
-          <input
-            id="pause-capture"
-            type="checkbox"
-            switch
-            aria-describedby="pause-capture-detail"
-            :checked="settings?.paused ?? false"
-            :disabled="!settings"
-            @change="onTogglePause"
-          />
-        </div>
-
-        <div class="row">
-          <label for="launch-at-login">Launch at login</label>
-          <input
-            id="launch-at-login"
-            type="checkbox"
-            switch
-            :checked="launchAtLogin"
-            :disabled="!launchAtLoginReady"
-            @change="onToggleLaunchAtLogin"
-          />
-        </div>
+      <!-- Subtle loading banner while initial IPC settings arrive -->
+      <div
+        v-else-if="!settings && settingsLoading"
+        class="loading-strip"
+        role="status"
+      >
+        Loading preferences…
       </div>
-    </section>
 
-    <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
-  </main>
+      <!-- ── Tab 1: Themes ─────────────────────────────────────────── -->
+      <section
+        v-show="activeTab === 'themes'"
+        id="panel-themes"
+        role="tabpanel"
+        aria-labelledby="tab-themes"
+        class="tab-panel"
+      >
+        <ThemePreview
+          :theme="resolvedActiveTheme"
+          :hud-size="currentSettings.hudSize"
+          :hud-opacity="draftHudOpacity"
+          :key-count="draftKeyCount"
+          :key-label-style="currentSettings.keyLabelStyle"
+          :collapse-repeats="currentSettings.collapseRepeats"
+          :show-modifiers="currentSettings.showModifiers"
+          :platform="platform"
+        />
+
+        <ThemeGallery
+          :all-themes="allThemes"
+          :custom-theme-errors="customThemeErrors"
+          :active-theme-id="activeTheme.definition.id"
+          :sync-theme-with-system="currentSettings.syncThemeWithSystem"
+          :system-appearance="systemAppearance"
+          :light-theme-id="currentSettings.lightThemeId"
+          :dark-theme-id="currentSettings.darkThemeId"
+          :theme-id="currentSettings.themeId"
+          :disabled="controlsDisabled"
+          :sync-busy="isPending('syncThemeWithSystem')"
+          :import-theme-json="importThemeJson"
+          :delete-custom-theme="deleteCustomTheme"
+          :open-themes-folder="openThemesFolder"
+          :refresh-custom-themes="refreshCustomThemes"
+          :export-theme-json="exportThemeJson"
+          @toggle-sync="onToggleSyncWithSystem"
+          @select-theme="onSelectTheme"
+          @assign-slot="onAssignThemeSlot"
+          @create-theme="openCreateThemeModal"
+          @duplicate-theme="openDuplicateThemeModal"
+          @edit-theme="openEditThemeModal"
+          @deleted-theme="onDeletedTheme"
+        />
+      </section>
+
+      <!-- ── Tab 2: HUD ────────────────────────────────────────────── -->
+      <section
+        v-show="activeTab === 'hud'"
+        id="panel-hud"
+        role="tabpanel"
+        aria-labelledby="tab-hud"
+        class="tab-panel"
+      >
+        <ThemePreview
+          :theme="resolvedActiveTheme"
+          :hud-size="currentSettings.hudSize"
+          :hud-opacity="draftHudOpacity"
+          :key-count="draftKeyCount"
+          :key-label-style="currentSettings.keyLabelStyle"
+          :collapse-repeats="currentSettings.collapseRepeats"
+          :show-modifiers="currentSettings.showModifiers"
+          :platform="platform"
+          compact
+        />
+
+        <div class="settings-section">
+          <h2 class="section-heading">Visibility & Interaction</h2>
+          <div class="settings-group">
+            <div class="row">
+              <div class="row-copy">
+                <label for="hud-show" class="row-title">Show HUD</label>
+                <span class="row-detail">
+                  Display the floating keystroke bar on screen.
+                </span>
+              </div>
+              <AppSwitch
+                id="hud-show"
+                :model-value="currentSettings.windowVisible"
+                :disabled="controlsDisabled"
+                :busy="isPending('windowVisible')"
+                @update:model-value="onToggleShowHud"
+              />
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="hud-click-through" class="row-title">
+                  Lock HUD (Click-Through)
+                </label>
+                <span id="hud-lock-detail" class="row-detail">
+                  Mouse clicks pass straight through the HUD. Unlock anytime
+                  from the {{ traySurfaceName }} or right here.
+                </span>
+              </div>
+              <AppSwitch
+                id="hud-click-through"
+                :model-value="currentSettings.clickThrough"
+                :disabled="controlsDisabled"
+                :busy="isPending('clickThrough')"
+                aria-describedby="hud-lock-detail"
+                @update:model-value="onToggleClickThrough"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h2 class="section-heading">Layout & Opacity</h2>
+          <div class="settings-group">
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-title">HUD Size</span>
+                <span class="row-detail">
+                  Adjusts keycap dimensions and bar height.
+                </span>
+              </div>
+              <AppSegmented
+                :model-value="currentSettings.hudSize"
+                :options="HUD_SIZE_OPTIONS"
+                label="HUD size"
+                size="sm"
+                :disabled="controlsDisabled || isPending('hudSize')"
+                @update:model-value="onChangeHudSize"
+              />
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="hud-key-count" class="row-title">Keys Shown</label>
+                <span class="row-detail">
+                  Number of recent keycaps kept visible (3 to 10).
+                </span>
+              </div>
+              <AppSlider
+                id="hud-key-count"
+                v-model="draftKeyCount"
+                :min="3"
+                :max="10"
+                :step="1"
+                :disabled="controlsDisabled"
+                :format-value="(val) => `${val} keys`"
+                readout-width="58px"
+                label="Keys shown"
+                @commit="onCommitKeyCount"
+              />
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="hud-opacity" class="row-title">HUD Opacity</label>
+                <span class="row-detail">
+                  Overall translucency of the floating bar (40% to 100%).
+                </span>
+              </div>
+              <AppSlider
+                id="hud-opacity"
+                v-model="draftHudOpacity"
+                :min="0.4"
+                :max="1"
+                :step="0.01"
+                :disabled="controlsDisabled"
+                :format-value="(val) => `${Math.round(val * 100)}%`"
+                readout-width="52px"
+                label="HUD opacity"
+                @commit="onCommitHudOpacity"
+              />
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="hud-auto-hide" class="row-title">
+                  Auto-Clear Inactivity
+                </label>
+                <span class="row-detail">
+                  Clears displayed keycaps after typing pauses.
+                </span>
+              </div>
+              <AppSelect
+                id="hud-auto-hide"
+                :model-value="currentSettings.autoHideMs"
+                :options="AUTO_HIDE_OPTIONS"
+                :disabled="controlsDisabled || isPending('autoHideMs')"
+                label="Auto-clear inactivity duration"
+                @update:model-value="onChangeAutoHide"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="section-heading-row">
+            <h2 class="section-heading">Screen Anchor</h2>
+            <AppButton
+              size="sm"
+              variant="secondary"
+              :disabled="controlsDisabled"
+              :loading="isPending('resetPosition')"
+              @click="onResetPosition"
+            >
+              {{ resetPositionDone ? "Position Reset" : "Reset Position" }}
+            </AppButton>
+          </div>
+
+          <div class="anchor-card">
+            <div class="anchor-copy">
+              <p class="anchor-title">Default placement preset</p>
+              <p class="anchor-detail">
+                Choose where the HUD snaps on your monitor. You can also drag
+                the unlocked HUD anywhere on screen and reset back to this
+                anchor at any time.
+              </p>
+            </div>
+
+            <div
+              class="monitor-frame"
+              role="radiogroup"
+              aria-label="HUD screen anchor position"
+            >
+              <div class="monitor-grid">
+                <button
+                  v-for="pos in POSITION_GRID"
+                  :key="pos.value"
+                  type="button"
+                  role="radio"
+                  class="anchor-cell"
+                  :class="[
+                    `anchor-cell--${pos.value}`,
+                    { 'is-active': currentSettings.hudPosition === pos.value },
+                  ]"
+                  :aria-checked="currentSettings.hudPosition === pos.value"
+                  :aria-label="pos.label"
+                  :title="pos.label"
+                  :disabled="controlsDisabled || isPending('hudPosition')"
+                  @click="onSelectPosition(pos.value)"
+                >
+                  <span class="anchor-pill" aria-hidden="true" />
+                  <span class="anchor-cell-label">{{ pos.label }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── Tab 3: General & Capture ──────────────────────────────── -->
+      <section
+        v-show="activeTab === 'general'"
+        id="panel-general"
+        role="tabpanel"
+        aria-labelledby="tab-general"
+        class="tab-panel"
+      >
+        <div class="settings-section">
+          <h2 class="section-heading">Keystroke Capture</h2>
+          <div class="settings-group">
+            <div class="row">
+              <div class="row-copy">
+                <label for="general-pause" class="row-title">
+                  Pause Capture
+                </label>
+                <span id="general-pause-detail" class="row-detail">
+                  Stops listening and clears the HUD immediately. Use before
+                  typing passwords or secrets.
+                </span>
+              </div>
+              <AppSwitch
+                id="general-pause"
+                :model-value="currentSettings.paused"
+                :disabled="controlsDisabled"
+                :busy="isPending('paused')"
+                aria-describedby="general-pause-detail"
+                @update:model-value="onTogglePaused"
+              />
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="general-collapse" class="row-title">
+                  Collapse Repeated Keys (×N)
+                </label>
+                <span class="row-detail">
+                  Groups consecutive presses of the same key into a single
+                  keycap with a repeat badge.
+                </span>
+              </div>
+              <AppSwitch
+                id="general-collapse"
+                :model-value="currentSettings.collapseRepeats"
+                :disabled="controlsDisabled"
+                :busy="isPending('collapseRepeats')"
+                @update:model-value="onToggleCollapseRepeats"
+              />
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="general-modifiers" class="row-title">
+                  Show Modifier Keys
+                </label>
+                <span class="row-detail">
+                  Include Shift, Command/Super, Control, and Option/Alt keycaps
+                  in the HUD.
+                </span>
+              </div>
+              <AppSwitch
+                id="general-modifiers"
+                :model-value="currentSettings.showModifiers"
+                :disabled="controlsDisabled"
+                :busy="isPending('showModifiers')"
+                @update:model-value="onToggleShowModifiers"
+              />
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-title">Key Label Style</span>
+                <span class="row-detail">{{ keyLabelPreviewHint }}</span>
+              </div>
+              <AppSegmented
+                :model-value="currentSettings.keyLabelStyle"
+                :options="LABEL_STYLE_SEGMENTS"
+                label="Key label style"
+                size="sm"
+                :disabled="controlsDisabled || isPending('keyLabelStyle')"
+                @update:model-value="onChangeKeyLabelStyle"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h2 class="section-heading">Startup</h2>
+          <div class="settings-group">
+            <div class="row">
+              <div class="row-copy">
+                <label for="general-startup-hud" class="row-title">
+                  Show HUD on Startup
+                </label>
+                <span class="row-detail">
+                  Automatically reveal the floating HUD when Keytastrophe opens.
+                </span>
+              </div>
+              <AppSwitch
+                id="general-startup-hud"
+                :model-value="currentSettings.showOnStartup"
+                :disabled="controlsDisabled"
+                :busy="isPending('showOnStartup')"
+                @update:model-value="onToggleShowOnStartup"
+              />
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="general-login" class="row-title">
+                  Launch at Login
+                </label>
+                <span class="row-detail">
+                  Start Keytastrophe automatically when you sign in.
+                </span>
+              </div>
+              <AppSwitch
+                id="general-login"
+                :model-value="launchAtLogin"
+                :disabled="!launchAtLoginReady"
+                :busy="isPending('launchAtLogin')"
+                @update:model-value="onToggleLaunchAtLogin"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- macOS Permissions Card -->
+        <div v-if="platform === 'macos'" class="settings-section">
+          <div class="section-heading-row">
+            <h2 class="section-heading">macOS Permissions</h2>
+            <div class="section-heading-actions">
+              <AppButton
+                size="sm"
+                variant="secondary"
+                :loading="isPending('requestPermissions')"
+                @click="onRequestPermissions"
+              >
+                Request Permissions
+              </AppButton>
+              <AppButton
+                size="sm"
+                variant="ghost"
+                :loading="permissionsLoading"
+                @click="refreshPermissions"
+              >
+                Refresh
+              </AppButton>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="row">
+              <div class="row-copy">
+                <div class="perm-title-row">
+                  <span class="row-title">Input Monitoring</span>
+                  <span
+                    class="perm-badge"
+                    :class="
+                      permissions?.inputMonitoring ? 'is-granted' : 'is-missing'
+                    "
+                  >
+                    {{
+                      permissions === null
+                        ? "Checking…"
+                        : permissions.inputMonitoring
+                          ? "Granted"
+                          : "Required"
+                    }}
+                  </span>
+                </div>
+                <span class="row-detail">
+                  Required to observe global keystrokes across apps.
+                </span>
+              </div>
+              <AppButton
+                size="sm"
+                variant="secondary"
+                :loading="isPending('openPerm-input-monitoring')"
+                @click="onOpenPermissionSettings('input-monitoring')"
+              >
+                Open Settings
+              </AppButton>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <div class="perm-title-row">
+                  <span class="row-title">Accessibility</span>
+                  <span
+                    class="perm-badge"
+                    :class="
+                      permissions?.accessibility ? 'is-granted' : 'is-missing'
+                    "
+                  >
+                    {{
+                      permissions === null
+                        ? "Checking…"
+                        : permissions.accessibility
+                          ? "Granted"
+                          : "Required"
+                    }}
+                  </span>
+                </div>
+                <span class="row-detail">
+                  Allows reliable event tap access alongside system shortcuts.
+                </span>
+              </div>
+              <AppButton
+                size="sm"
+                variant="secondary"
+                :loading="isPending('openPerm-accessibility')"
+                @click="onOpenPermissionSettings('accessibility')"
+              >
+                Open Settings
+              </AppButton>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── Tab 4: About ──────────────────────────────────────────── -->
+      <section
+        v-show="activeTab === 'about'"
+        id="panel-about"
+        role="tabpanel"
+        aria-labelledby="tab-about"
+        class="tab-panel"
+      >
+        <div class="about-hero">
+          <div class="about-emblem" aria-hidden="true">
+            <span class="emblem-cap emblem-cap--accent">⌘</span>
+            <span class="emblem-cap">K</span>
+          </div>
+          <div class="about-copy">
+            <div class="about-title-row">
+              <h2 class="about-title">Keytastrophe</h2>
+              <span class="version-pill">v{{ APP_VERSION }}</span>
+            </div>
+            <p class="about-subtitle">
+              A minimal, themeable global keystroke visualizer built for
+              demos, streams, tutorials, and keyboard craft.
+            </p>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h2 class="section-heading">Privacy</h2>
+          <div class="privacy-card">
+            <div class="privacy-badge">100% Local-Only</div>
+            <p>
+              Keytastrophe never logs keystrokes to disk, makes zero network
+              requests, and collects no analytics or telemetry. Captured keys
+              exist only in memory for the floating HUD and can be paused
+              instantly before typing sensitive text.
+            </p>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h2 class="section-heading">Custom Themes Directory</h2>
+          <div class="settings-group">
+            <div class="row row--stackable">
+              <div class="row-copy">
+                <span class="row-title">Single-file .json themes folder</span>
+                <code class="path-code">
+                  {{ themesDir || "Available when running the desktop app" }}
+                </code>
+              </div>
+              <AppButton
+                size="sm"
+                variant="secondary"
+                :loading="isPending('openThemesFolder')"
+                @click="onOpenThemesFolderFromAbout"
+              >
+                Open Themes Folder
+              </AppButton>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h2 class="section-heading">Reset</h2>
+          <div class="settings-group">
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-title">Reset All Settings</span>
+                <span class="row-detail">
+                  Restores HUD layout, capture toggles, and active theme to v1.0
+                  defaults. Your custom theme files remain untouched.
+                </span>
+              </div>
+
+              <div v-if="confirmingReset" class="confirm-inline">
+                <AppButton
+                  size="sm"
+                  variant="ghost"
+                  :disabled="isPending('resetAllSettings')"
+                  @click="confirmingReset = false"
+                >
+                  Cancel
+                </AppButton>
+                <AppButton
+                  size="sm"
+                  variant="danger"
+                  :loading="isPending('resetAllSettings')"
+                  @click="onConfirmResetAllSettings"
+                >
+                  Confirm Reset
+                </AppButton>
+              </div>
+
+              <AppButton
+                v-else
+                size="sm"
+                variant="secondary"
+                :disabled="controlsDisabled"
+                @click="confirmingReset = true"
+              >
+                Reset All Settings
+              </AppButton>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- One-File Theme Editor Modal -->
+    <ThemeEditorModal
+      :open="editorOpen"
+      :mode="editorMode"
+      :initial-theme="editorInitialTheme"
+      :existing-ids="existingThemeIds"
+      :hud-size="currentSettings.hudSize"
+      :hud-opacity="draftHudOpacity"
+      :key-count="draftKeyCount"
+      :key-label-style="currentSettings.keyLabelStyle"
+      :collapse-repeats="currentSettings.collapseRepeats"
+      :show-modifiers="currentSettings.showModifiers"
+      :save-custom-theme="saveCustomTheme"
+      :export-theme-json="exportThemeJson"
+      @close="editorOpen = false"
+      @saved="onEditorSaved"
+    />
+  </div>
 </template>
 
 <style scoped>
-/* A grouped form in the style of macOS System Settings. */
-.settings {
-  display: grid;
-  gap: 20px;
-  padding: 20px 20px 24px;
+.settings-shell {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  background: var(--st-ui-window-bg);
+  color: var(--st-ui-fg);
   font-size: 13px;
-  line-height: 1.3;
+  line-height: 1.35;
 }
 
-.section {
+/* ── Sticky Header ──────────────────────────────────────────────────── */
+
+.settings-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 52px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--st-ui-separator);
+  background: color-mix(in srgb, var(--st-ui-window-bg) 88%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.brand {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--st-ui-accent);
+  color: var(--st-ui-accent-fg);
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+}
+
+.brand-name {
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--st-ui-fg);
+}
+
+.tab-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--st-ui-border);
+  border-radius: 10px;
+  background: var(--st-ui-surface);
+}
+
+.tab-btn {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--st-ui-fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-out),
+    color 140ms ease,
+    border-color 140ms ease,
+    transform 100ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tab-btn:hover:not(.is-active) {
+    background: var(--st-ui-surface-hover);
+    color: var(--st-ui-fg);
+  }
+}
+
+.tab-btn.is-active {
+  background: var(--st-ui-control-bg);
+  border-color: var(--st-ui-control-border);
+  color: var(--st-ui-fg);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.tab-btn:active {
+  transform: scale(0.98);
+}
+
+/* ── Main Content ───────────────────────────────────────────────────── */
+
+.settings-main {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 18px 20px 32px;
+  display: grid;
+  gap: 16px;
+}
+
+.tab-panel {
+  display: grid;
+  gap: 18px;
+}
+
+/* ── Error & Loading Banners ────────────────────────────────────────── */
+
+.error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--st-ui-danger) 42%, var(--st-ui-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--st-ui-danger) 12%, transparent);
+  color: var(--st-ui-fg);
+  font-size: 12px;
+}
+
+.error-banner-copy {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.error-dot {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--st-ui-danger);
+  color: var(--st-ui-danger-fg);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.error-banner-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.error-dismiss {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--st-ui-fg-muted);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.error-dismiss:hover {
+  background: var(--st-ui-surface-hover);
+  color: var(--st-ui-fg);
+}
+
+.loading-strip {
+  padding: 8px 12px;
+  border: 1px solid var(--st-ui-border);
+  border-radius: 9px;
+  background: var(--st-ui-surface);
+  color: var(--st-ui-fg-muted);
+  font-size: 12px;
+}
+
+/* ── Grouped Settings Rows ──────────────────────────────────────────── */
+
+.settings-section {
   display: grid;
   gap: 8px;
 }
 
-h2 {
-  margin: 0;
-  padding-inline: 10px;
-  font-size: 13px;
-  font-weight: 600;
+.section-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-inline: 2px;
 }
 
-.group {
-  border-radius: 10px;
-  background: var(--group-bg);
-  box-shadow: inset 0 0 0 1px var(--group-border);
+.section-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.section-heading {
+  margin: 0;
+  padding-inline: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--st-ui-fg);
+}
+
+.settings-group {
+  border: 1px solid var(--st-ui-border);
+  border-radius: 12px;
+  background: var(--st-ui-surface);
+  overflow: hidden;
 }
 
 .row {
@@ -253,45 +1512,339 @@ h2 {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 40px;
-  padding: 8px 12px;
+  min-height: 48px;
+  padding: 10px 14px;
 }
 
-/* Inset hairline between rows, like a grouped list. */
 .row + .row::before {
   position: absolute;
   top: 0;
-  right: 12px;
-  left: 12px;
+  right: 14px;
+  left: 14px;
   height: 1px;
-  background: var(--separator);
+  background: var(--st-ui-separator);
   content: "";
-  transform: scaleY(0.5);
-  transform-origin: top;
 }
 
-.row-label {
+.row--stackable {
+  flex-wrap: wrap;
+}
+
+.row-copy {
   display: grid;
   gap: 2px;
+  min-width: 0;
+}
+
+.row-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--st-ui-fg);
 }
 
 .row-detail {
-  color: var(--label-secondary);
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--st-ui-fg-muted);
 }
 
-/* Native macOS controls: switch, pop-up button, push button. */
-input[type="checkbox"],
-select,
-button {
+/* ── Screen Anchor 6-Position Grid ──────────────────────────────────── */
+
+.anchor-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  align-items: center;
+  gap: 16px;
+  padding: 14px;
+  border: 1px solid var(--st-ui-border);
+  border-radius: 12px;
+  background: var(--st-ui-surface);
+}
+
+.anchor-copy {
+  display: grid;
+  gap: 5px;
+}
+
+.anchor-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--st-ui-fg);
+}
+
+.anchor-detail {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--st-ui-fg-muted);
+}
+
+.monitor-frame {
+  padding: 8px;
+  border: 1.5px solid var(--st-ui-border);
+  border-radius: 11px;
+  background: var(--st-ui-window-bg);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--st-ui-fg) 6%, transparent);
+}
+
+.monitor-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(2, 48px);
+  gap: 6px;
+}
+
+.anchor-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 6px;
+  border: 1px solid var(--st-ui-border);
+  border-radius: 7px;
+  background: var(--st-ui-surface);
+  color: var(--st-ui-fg-muted);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 100ms var(--ease-out);
+}
+
+.anchor-cell--top-left,
+.anchor-cell--bottom-left {
+  align-items: flex-start;
+}
+
+.anchor-cell--top-center,
+.anchor-cell--bottom-center {
+  align-items: center;
+}
+
+.anchor-cell--top-right,
+.anchor-cell--bottom-right {
+  align-items: flex-end;
+}
+
+.anchor-cell--bottom-left,
+.anchor-cell--bottom-center,
+.anchor-cell--bottom-right {
+  flex-direction: column-reverse;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .anchor-cell:hover:not(:disabled):not(.is-active) {
+    background: var(--st-ui-surface-hover);
+    border-color: color-mix(in srgb, var(--st-ui-fg-muted) 40%, var(--st-ui-border));
+    color: var(--st-ui-fg);
+  }
+}
+
+.anchor-cell.is-active {
+  background: color-mix(in srgb, var(--st-ui-accent) 16%, var(--st-ui-surface));
+  border-color: var(--st-ui-accent);
+  color: var(--st-ui-fg);
+}
+
+.anchor-cell:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.anchor-cell:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.anchor-pill {
+  width: 24px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--st-ui-switch-off-bg);
+  transition: background-color 140ms ease;
+}
+
+.anchor-cell.is-active .anchor-pill {
+  background: var(--st-ui-accent);
+}
+
+.anchor-cell-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* ── Permissions ────────────────────────────────────────────────────── */
+
+.perm-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.perm-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.perm-badge.is-granted {
+  background: color-mix(in srgb, var(--st-ui-success) 16%, transparent);
+  color: var(--st-ui-success);
+}
+
+.perm-badge.is-missing {
+  background: color-mix(in srgb, var(--st-ui-warning) 18%, transparent);
+  color: var(--st-ui-warning);
+}
+
+/* ── About ──────────────────────────────────────────────────────────── */
+
+.about-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid var(--st-ui-border);
+  border-radius: 14px;
+  background: var(--st-ui-surface);
+}
+
+.about-emblem {
+  display: inline-flex;
   flex: none;
-  margin: 0;
+  align-items: center;
+  gap: 5px;
+  padding: 9px;
+  border: 1px solid var(--st-ui-border);
+  border-radius: 12px;
+  background: var(--st-ui-window-bg);
 }
 
-.error {
+.emblem-cap {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--st-ui-control-border);
+  border-radius: 7px;
+  background: var(--st-ui-control-bg);
+  color: var(--st-ui-fg);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.emblem-cap--accent {
+  border-color: transparent;
+  background: var(--st-ui-accent);
+  color: var(--st-ui-accent-fg);
+}
+
+.about-copy {
+  display: grid;
+  gap: 4px;
+}
+
+.about-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.about-title {
   margin: 0;
-  padding-inline: 10px;
-  color: var(--danger);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.version-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--st-ui-accent) 16%, transparent);
+  color: var(--st-ui-accent);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.about-subtitle {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--st-ui-fg-muted);
+}
+
+.privacy-card {
+  display: grid;
+  gap: 8px;
+  padding: 13px 14px;
+  border: 1px solid var(--st-ui-border);
+  border-radius: 12px;
+  background: var(--st-ui-surface);
+}
+
+.privacy-badge {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--st-ui-success) 16%, transparent);
+  color: var(--st-ui-success);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.privacy-card p {
+  margin: 0;
   font-size: 12px;
+  line-height: 1.5;
+  color: var(--st-ui-fg-muted);
+}
+
+.path-code {
+  display: block;
+  margin-top: 2px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--st-ui-window-bg);
+  border: 1px solid var(--st-ui-border);
+  color: var(--st-ui-fg-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  word-break: break-all;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.confirm-inline {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 600px) {
+  .settings-header {
+    padding: 0 14px;
+  }
+
+  .brand-name {
+    display: none;
+  }
+
+  .anchor-card {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
