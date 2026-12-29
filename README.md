@@ -6,70 +6,158 @@
 
 **Every key you press, live on screen.**
 
-Keytastrophe is a tiny desktop app that visualizes your global keystrokes in real time. It was built for live demos, stream overlays, shortcut debugging, and anyone who wants to see what their keyboard is actually doing.
+Keytastrophe is a lightweight, themeable desktop app that visualizes your global keystrokes in real time. Built for live demos, stream overlays, screen recordings, shortcut debugging, and anyone who wants to see what their keyboard is actually doing.
 
 Built with [Tauri 2](https://v2.tauri.app/), [Vue 3](https://vuejs.org/), and Rust.
 
 > [!WARNING]
 > **Platform status — please read before downloading**
 >
-> - ✅ **macOS** — tested and working.
-> - 🟡 **Windows** — implemented, but **UNTESTED**. Testing is planned next.
-> - 🟡 **Linux** — implemented, but **UNTESTED**. The Linux backend uses X11, so Wayland is not supported.
+> - ✅ **macOS** — tested and working (macOS 12.0+, native Liquid Glass on macOS 26+).
+> - 🟡 **Windows** — implemented and key-mapping unit tested, but **untested on hardware**.
+> - 🟡 **Linux** — implemented and key-mapping unit tested, but **untested on hardware**. Uses X11 via `rdev`; Wayland is not supported.
 >
-> If you try Keytastrophe on Windows or Linux, please [open an issue](https://github.com/YOUR-USERNAME/keytastrophe/issues) with your OS version and what happened. Test reports from untested platforms are extremely valuable right now.
+> If you try Keytastrophe on Windows or Linux, please [open an issue](https://github.com/livghit/Keytastrophe/issues) with your OS version and what happened. Test reports from those platforms are hugely helpful.
 
 ## Why "Keytastrophe"?
 
 Because watching a rolling feed of every key you press is somewhere between a keyboard visualizer and a small disaster. The name stuck.
 
-## Features
+## Features (v1.0.0)
 
-- Global keystroke capture while the app is running.
-- A small, always-on-top floating window that shows your most recent keys (5 by default).
-- Lives in the menu bar on macOS (system tray on Windows and Linux) with no Dock icon. The menu shows or hides the window, pauses capture, opens Settings, and quits.
-- Settings window: number of keys shown (3–10), show/hide the window, move it back to the bottom center, pause capture, and launch at login.
-- Native Liquid Glass material on macOS 26+ (HUD material on older macOS), following light and dark mode.
-- Mac keyboard symbols for special keys and modifiers: `⌘`, `⇧`, `⌥`, `⌃`, `↩`, `⌫`, `⇥`, `esc`, arrows, function keys, and more.
-- Drag the window anywhere; hover it to reveal a button that hides it.
-- Native macOS `CGEventTap` backend.
-- Automatically re-enables the macOS event tap if the system disables it.
-- Errors are shown in the UI and printed to the terminal.
-- No accounts, no analytics, no network calls.
+- **Floating always-on-top HUD**: Native macOS Liquid Glass material (HUD fallback on older macOS, Acrylic on Windows) plus custom translucent and solid themed surfaces across all platforms.
+- **20 iconic built-in color schemes**: From native Liquid Glass to Catppuccin, Tokyo Night, Dracula, Nord, Gruvbox, One Dark, Solarized, Rosé Pine, Kanagawa, Monokai, GitHub, and Everforest — theming both the floating HUD and the Settings window.
+- **Follow System light/dark pairing**: Automatically switches between independent Light and Dark theme slots as your OS appearance changes, with one-click pairing for matched families.
+- **Single-file custom themes with hot-reload**: Create, customize, import, drag-and-drop, or drop a single `.json` file into the Themes folder to update your HUD live without restarting.
+- **Smart repeat collapsing (`×N`)**: Rapid repeated keystrokes (like holding `⌫` or arrows) collapse cleanly into a crisp `×N` badge instead of flooding the bar.
+- **Auto-clear inactivity timer**: Automatically fade and clear the HUD after `1.5s`, `3s`, `5s`, or `10s` of inactivity (or keep keys visible until replaced).
+- **Flexible layout & placement**: `Compact`, `Medium`, and `Large` HUD sizes, 3–10 visible keycaps, adjustable opacity (`40%–100%`), 6 screen position presets (`top/bottom` × `left/center/right`), and multi-monitor drag position memory.
+- **Click-through lock ("Lock HUD")**: Let mouse clicks pass straight through the floating HUD during presentations or streams, toggleable from Settings or the menu bar / system tray.
+- **Cross-platform keycap styles**: Switch between `Auto`, `Symbols` (`⌘`, `⇧`, `⌥`, `⌃`, `↩`, `⌫`, `⇥`, `⎋`, arrows), and `Text` labels, with distinct styling for modifiers, actions, function keys (`F1`–`F20`), and characters — plus an option to hide modifiers.
+- **Built-in macOS permissions helper**: Check Input Monitoring and Accessibility status, request access, and jump straight to the right System Settings pane from **Settings → General & Capture**.
+- **Menu bar / system tray first**: Runs quietly with no Dock icon. Show/hide the HUD, pause/resume capture, lock click-through, reset position, open Settings, open the Themes folder, or quit.
+- **100% local privacy**: No accounts, no analytics, no network calls, strict Tauri CSP, and least-privilege per-window capabilities.
 
-## Privacy and responsible use
+## Built-in Themes
 
-Keytastrophe listens to **every keystroke system-wide** while it is running. That is the point of the app, but it deserves a clear warning:
+Keytastrophe ships with 20 single-file themes in [`src/themes/builtin/`](src/themes/builtin/). `glass-dark` and `glass-light` use `native-glass` surface mode; all other built-in themes default to `translucent`.
 
-- Keystrokes are streamed only to the local app UI.
-- Keystrokes are **not** written to disk.
-- Keystrokes are **not** sent over the network.
-- The UI keeps a small in-memory buffer of the last few keys (3–10, 5 by default).
-- **Pause Capture** in the menu bar drops keystrokes before they reach the UI and clears the window.
-- The only things written to disk are how many keys to show (`settings.json` in the app's config folder) and, if you turn on **Launch at login**, the OS login item.
-- Pause capture or quit the app when entering passwords or other sensitive information, and don't leave it running if you don't want your typing visible.
+| Name | ID | Appearance | Paired Theme |
+| --- | --- | --- | --- |
+| Liquid Glass Dark | `glass-dark` | Dark | `glass-light` |
+| Liquid Glass Light | `glass-light` | Light | `glass-dark` |
+| Catppuccin Latte | `catppuccin-latte` | Light | `catppuccin-mocha` |
+| Catppuccin Mocha | `catppuccin-mocha` | Dark | `catppuccin-latte` |
+| Dracula | `dracula` | Dark | — |
+| Everforest Dark | `everforest-dark` | Dark | — |
+| GitHub Dark | `github-dark` | Dark | `github-light` |
+| GitHub Light | `github-light` | Light | `github-dark` |
+| Gruvbox Dark | `gruvbox-dark` | Dark | `gruvbox-light` |
+| Gruvbox Light | `gruvbox-light` | Light | `gruvbox-dark` |
+| Kanagawa | `kanagawa` | Dark | — |
+| Monokai | `monokai` | Dark | — |
+| Nord | `nord` | Dark | — |
+| One Dark | `one-dark` | Dark | — |
+| Rosé Pine | `rose-pine` | Dark | `rose-pine-dawn` |
+| Rosé Pine Dawn | `rose-pine-dawn` | Light | `rose-pine` |
+| Solarized Dark | `solarized-dark` | Dark | `solarized-light` |
+| Solarized Light | `solarized-light` | Light | `solarized-dark` |
+| Tokyo Night | `tokyo-night` | Dark | `tokyo-night-day` |
+| Tokyo Night Day | `tokyo-night-day` | Light | `tokyo-night` |
 
-Please do not use Keytastrophe to monitor another person's input without their knowledge and consent. Depending on where you live, that can be illegal.
+## Create a Theme in One File
 
-Some antivirus tools may flag any app that globally captures keystrokes. That is a reasonable heuristic — the full source is here for you to inspect.
+Every Keytastrophe theme — built-in or user-created — is a **single JSON file** (`schemaVersion: 1`). You only need to define 8 core `palette` colors; all 59 HUD, keycap, typography, and Settings UI tokens derive automatically with WCAG-aware contrast.
+
+Start by copying [`themes/template.theme.json`](themes/template.theme.json), or create a minimal file like this:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/livghit/Keytastrophe/main/src/themes/theme.schema.json",
+  "schemaVersion": 1,
+  "id": "midnight-amber",
+  "name": "Midnight Amber",
+  "appearance": "dark",
+  "palette": {
+    "bg": "#151311",
+    "surface": "#25201b",
+    "fg": "#f6efe4",
+    "fgMuted": "#a89b89",
+    "accent": "#f59e0b",
+    "accentSecondary": "#38bdf8",
+    "border": "rgba(246, 239, 228, 0.14)",
+    "danger": "#f87171"
+  }
+}
+```
+
+Pointing `"$schema"` at [`src/themes/theme.schema.json`](src/themes/theme.schema.json) (or the raw GitHub URL above) gives you instant autocomplete and inline validation in VS Code and other JSON Schema–aware editors.
+
+### Install & live-reload a custom theme
+
+Open **Settings → Themes** and choose whichever workflow fits best:
+
+1. **Create visually or in JSON**: Click **New Theme** (or **Duplicate** any existing theme) to edit colors in the Visual tab or raw JSON in the JSON tab with a live mini-HUD preview, then click **Save & Apply**.
+2. **Import or drag-and-drop**: Click **Import `.json`** or drag a `.json` file directly onto the Themes tab.
+3. **Drop into the Themes folder (hot-reload)**: Click **Open Folder** (in **Settings → Themes** or the menu bar / system tray) and save `<id>.json` into `<app_config_dir>/themes/`. Keytastrophe watches the folder and reloads edits live within a second.
+
+> [!NOTE]
+> - The filename stem must match `"id"`, which must be kebab-case (`^[a-z0-9][a-z0-9-]{0,47}$`, e.g. `midnight-amber.json`).
+> - Custom themes using the same `id` as a built-in theme cleanly override that built-in theme; deleting the custom file restores the built-in version.
+> - Files are capped at 64 KB and sanitized on both the Rust and TypeScript sides (disallowing `;`, `{`, `}`, `url(`, `expression(`, `@import`, `</`, `javascript:`, and ASCII control characters).
+
+### Contribute a built-in theme (zero code edits)
+
+1. Drop a single `<id>.json` file into `src/themes/builtin/` with `"$schema": "../theme.schema.json"`.
+2. Run `bun test` — built-in themes are auto-discovered at build time via `import.meta.glob` and automatically validated by the test suite. Zero TypeScript or Rust edits are required.
+
+### Optional override blocks & `hud.surfaceMode`
+
+Any theme can override derived tokens with four optional top-level sections (see [`src/themes/theme.schema.json`](src/themes/theme.schema.json) for the full list):
+
+- **`hud`** — HUD container surface (`surfaceMode`, `bg`, `bgFallback`, `border`, `highlight`, `shadow`, `blur`, `radius`, `messageFg`, `controlBg/Fg/Border`, `dangerBg/Fg`, `ageFadeStep`, `ageMinOpacity`).
+- **`keycap`** — Base keycap (`bg`, `fg`, `border`, `highlight`, `shadow`, `radius`), `modifier` and `action` variants, `latest` (`border`, `glow`), and `badge` (`bg`, `fg`, `border` for `×N` repeat counts).
+- **`typography`** — `fontFamily`, `keycapWeight` (`100`–`900`), and `wordLetterSpacing`.
+- **`ui`** — Settings window chrome (`windowBg`, `surface`, `surfaceHover`, `border`, `separator`, `fg`, `fgMuted`, `accent`, `accentFg`, `control*`, `switchOffBg`, `switchThumb`, `danger*`, `success`, `warning`, `focusRing`).
+
+`hud.surfaceMode` controls how the floating HUD window renders:
+
+| Value | Behavior |
+| --- | --- |
+| `"native-glass"` | Native OS glass material (macOS Liquid Glass / HUD window effect, Windows Acrylic), falling back to `hud.bgFallback` where unsupported. |
+| `"translucent"` *(default)* | Painted semi-transparent surface (`hud.bg`) with CSS backdrop blur (`hud.blur`) across all platforms. |
+| `"solid"` | Opaque painted surface (`hud.bg`) with zero backdrop blur for crisp legibility over busy backgrounds. |
+
+## Privacy and Responsible Use
+
+Keytastrophe listens to **every keystroke system-wide** while it is running. That is the purpose of the app, so it is built around strict local-only privacy:
+
+- Keystrokes are streamed strictly over local Tauri IPC to the on-screen HUD.
+- Keystrokes are **never** written to disk and **never** sent over the network.
+- Only a tiny in-memory buffer of the most recent keys (3–10) is kept while visible.
+- **Pause Capture** drops keystrokes lock-free on the listener thread before they reach the UI and clears the HUD.
+- Only your preferences (`settings.json`), any custom `.json` themes you save in `<app_config_dir>/themes/`, and an optional OS login item (if you enable **Launch at login**) touch disk.
+- Pause capture or quit Keytastrophe before entering passwords or sensitive credentials.
+
+Do not use Keytastrophe to monitor another person's input without their knowledge and consent. Some antivirus tools may flag apps that register global keyboard listeners — the complete source code is open here for inspection.
 
 ## Requirements
 
-- **macOS** (tested), or Windows/Linux (untested)
-- [Rust](https://www.rust-lang.org/tools/install) (stable)
+- **macOS 12.0+** (tested), or Windows / Linux X11 (untested)
+- [Rust](https://www.rust-lang.org/tools/install) (stable, `1.88+`)
 - [Bun](https://bun.sh/) (recommended) or npm
 - [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform
   - macOS: Xcode Command Line Tools
   - Windows: Microsoft C++ Build Tools + WebView2
-  - Linux: WebKitGTK and the usual Tauri system libraries
+  - Linux: WebKitGTK and standard Tauri system libraries
 
-## Run it
+## Development, Testing & Release Builds
 
-No prebuilt releases yet — build from source for now.
+### Run in development
 
 ```bash
-git clone https://github.com/YOUR-USERNAME/keytastrophe.git
-cd keytastrophe
+git clone https://github.com/livghit/Keytastrophe.git
+cd Keytastrophe
 bun install
 bun tauri dev
 ```
@@ -81,95 +169,101 @@ npm install
 npx tauri dev
 ```
 
-Build a release bundle:
+### Run tests & checks
+
+```bash
+# Frontend unit tests (theme schema, sanitization, all 20 built-in themes, keycaps)
+bun test
+
+# Vue / TypeScript typecheck
+bun run check
+
+# Frontend production bundle check
+bun run build
+
+# Rust unit tests, lints, and formatting
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+```
+
+### Build a release bundle
 
 ```bash
 bun tauri build
 ```
 
-The bundle ends up in `src-tauri/target/release/bundle/`.
+Optimized release bundles (compiled with LTO and symbol stripping) are written to `src-tauri/target/release/bundle/`.
 
 ### macOS permissions
 
-macOS will not deliver global keystrokes until you allow it. If the app opens but no keys appear, this is almost always the cause.
+macOS blocks global keystroke capture until you grant access. If the HUD opens without showing keystrokes — or displays a permission error — open **Settings → General & Capture → Permissions** to inspect live status, prompt for access, and jump straight to the right pane, or grant them manually:
 
-1. Start the app with `bun tauri dev`.
-2. Open **System Settings → Privacy & Security**.
-3. Enable Keytastrophe under **Input Monitoring** and **Accessibility**.
-   - Dev builds: add `src-tauri/target/debug/keytastrophe` — or enable Terminal/your IDE if that's what launched the app.
-   - Release builds: add `Keytastrophe.app`.
-4. Quit and restart the app.
+1. Open **System Settings → Privacy & Security**.
+2. Enable Keytastrophe under **Input Monitoring** and **Accessibility**.
+   - Dev builds: enable `src-tauri/target/debug/keytastrophe` (or the Terminal/IDE that launched it).
+   - Release builds: enable `Keytastrophe.app`.
+3. Quit and restart Keytastrophe (or click **Retry** directly on the HUD error bar).
 
-If the window says **"Could not create the keyboard event tap"**, permissions are the usual suspect. The terminal output also prints a `[keytastrophe]` message with details.
+## How It Works
 
-## How it works
+1. The Vue HUD creates a Tauri [`Channel`](https://v2.tauri.app/develop/calling-frontend/#channels) and calls `start_keystroke_stream`.
+2. Rust spawns a dedicated OS listener thread (`CGEventTap` on macOS, `rdev` on Windows/Linux) and streams canonical key names over the channel while honoring lock-free pause checks.
+3. Settings and custom themes live in Rust (`settings.json` and `<app_config_dir>/themes/*.json`). Changes broadcast `settings-changed` and `themes-changed` events to all windows and keep the tray menu in sync.
+4. Both windows resolve the active theme into 59 `--st-*` CSS custom properties and coordinate native glass vs painted surface modes via `set_hud_surface_mode`.
 
-1. The Vue frontend creates a Tauri [`Channel`](https://v2.tauri.app/develop/calling-frontend/#channels) and calls the `start_keystroke_stream` command.
-2. Rust spawns a dedicated OS listener thread and streams key names back over the channel. The command returns immediately.
-3. On macOS, the listener is a listen-only `CGEventTap` that reads characters with `CGEventKeyboardGetUnicodeString`.
-4. On Windows and Linux, the listener uses [`rdev`](https://github.com/Narsil/rdev).
-5. The frontend renders the most recent keys as keycaps in a floating window and shows any listener errors.
-6. Settings live in Rust. Changes from the menu bar or the settings window update the tray menu and are broadcast to both windows as a `settings-changed` event.
-
-A quick map of the code:
+### Code map
 
 | Path | What lives there |
 | --- | --- |
-| `src/HudWindow.vue` | Floating window: keycaps, status messages, drag and hide |
-| `src/SettingsWindow.vue` | Settings window |
-| `src/composables/useSettings.ts` | Live settings and the commands that change them |
-| `src/keycaps.ts` | Maps key names to keycap symbols |
-| `src/composables/useKeystrokeStream.ts` | Channel lifecycle and key buffer |
-| `src/styles.css` | Light/dark color tokens and base styles |
-| `src-tauri/src/lib.rs` | Tauri builder and app setup |
-| `src-tauri/src/settings.rs` | Settings state, persistence, and commands |
-| `src-tauri/src/tray.rs` | Menu bar / system tray icon and menu |
-| `src-tauri/src/windows.rs` | Floating window size and placement; opens the settings window |
-| `src-tauri/src/keystroke.rs` | Stream state, command, and event helpers |
-| `src-tauri/src/listener/macos.rs` | macOS `CGEventTap` backend and key names |
-| `src-tauri/src/listener/rdev_backend.rs` | Windows/Linux `rdev` backend |
-| `src-tauri/tauri.conf.json` | App name, identifier, and window config |
-| `src-tauri/Cargo.toml` | Rust dependencies, including platform-specific ones |
+| `src/HudWindow.vue` | Floating HUD: themed keycaps, repeat badges, drag, click-through, error recovery |
+| `src/SettingsWindow.vue` | Resizable 4-tab Settings window (`Themes`, `HUD`, `General & Capture`, `About`) |
+| `src/components/` | `ThemeGallery`, `ThemePreview`, `ThemeEditorModal`, and reusable UI primitives |
+| `src/themes/` | Single-file schema (`schema.ts`, `theme.schema.json`), `registry.ts`, `applyTheme.ts`, and `builtin/*.json` |
+| `src/composables/` | `useSettings.ts`, `useTheme.ts`, and `useKeystrokeStream.ts` |
+| `src/keycaps.ts` | Cross-platform keycap formatting (`auto` / `symbols` / `text`) and categories |
+| `themes/template.theme.json` | Copy-and-edit starter template for custom themes |
+| `src-tauri/src/lib.rs` | Tauri builder, startup window placement, drag persistence, IPC wiring |
+| `src-tauri/src/settings.rs` | Versioned `settings.json` persistence, validation, migration, and commands |
+| `src-tauri/src/themes.rs` | Custom theme storage, CSS sanitization, live folder watcher, and commands |
+| `src-tauri/src/windows.rs` | HUD size/position math, work-area clamping, click-through, native glass effects |
+| `src-tauri/src/tray.rs` | Menu bar / system tray menu and live status tooltips |
+| `src-tauri/src/keystroke.rs` | Channel stream lifecycle and error recovery |
+| `src-tauri/src/permissions.rs` | macOS Input Monitoring & Accessibility checks and System Settings helpers |
+| `src-tauri/src/listener/` | Native macOS `CGEventTap` (`macos.rs`) and Windows/Linux `rdev` (`rdev_backend.rs`) |
+| `src-tauri/capabilities/` | Least-privilege per-window Tauri capabilities (`hud.json`, `settings.json`) |
 
 ### Why not `rdev` on macOS?
 
-`rdev` looks up the typed character through the Carbon TIS APIs. On macOS 26+, `TSMGetInputSourceProperty` asserts that it runs on the main queue — and `rdev` calls it from the event-tap thread, which kills the process with `SIGTRAP` on the first key press. Keytastrophe uses a native `CGEventTap` on macOS instead and avoids those APIs entirely. `rdev` is still used on Windows and Linux.
+`rdev` resolves typed characters via Carbon TIS APIs. On macOS 26+, `TSMGetInputSourceProperty` asserts that it runs on the main queue — calling it from the event-tap thread crashes the process with `SIGTRAP` on the first keystroke. Keytastrophe uses a native listen-only `CGEventTap` with `CGEventKeyboardGetUnicodeString` and an ANSI keycode fallback for `Ctrl` chords on macOS, avoiding TIS/TSM calls entirely.
 
-## Testing status
+## Testing Status
 
 | Platform | Status | Notes |
 | --- | --- | --- |
-| macOS | ✅ Tested | Native event tap backend; needs Input Monitoring and Accessibility |
-| Windows | 🟡 Untested | `rdev` backend included; testing is next |
-| Linux | 🟡 Untested | `rdev` backend included; X11 only, Wayland not supported |
-
-Useful checks while developing:
-
-```bash
-bun run build
-cargo check --manifest-path src-tauri/Cargo.toml
-```
+| macOS | ✅ Tested | Native `CGEventTap` backend; requires Input Monitoring and Accessibility |
+| Windows | 🟡 Untested on hardware | `rdev` backend + unit-tested key mapping included |
+| Linux | 🟡 Untested on hardware | `rdev` backend + unit-tested key mapping included; X11 only (no Wayland) |
 
 ## Roadmap
 
-- [ ] Test on Windows.
-- [ ] Test on Linux and investigate Wayland support.
-- [x] Add pause/resume for capture.
-- [ ] Add a first-run permissions onboarding screen.
-- [ ] Add a proper app icon.
-- [ ] Add signed and notarized macOS builds.
-- [ ] Add CI for all three platforms.
+- [x] Theme system with 20 built-in schemes and single-file custom themes with hot-reload.
+- [x] Pause/resume capture, repeat collapsing, auto-hide timer, and click-through lock.
+- [x] Built-in macOS permissions status & helper UI.
+- [ ] Verify end-to-end on Windows hardware.
+- [ ] Verify end-to-end on Linux X11 and explore Wayland support.
+- [ ] Add signed and notarized macOS release builds.
+- [ ] Add cross-platform CI workflows.
 
 ## Contributing
 
-Issues and pull requests are welcome. Platform test reports are especially useful right now — if you run Keytastrophe on Windows or Linux, tell us:
+Issues, platform test reports, theme contributions, and pull requests are welcome!
 
-- Your OS and version.
-- Whether it built successfully.
-- Whether keys appeared, and any terminal output.
-- Whether you had to grant extra permissions.
+- **Adding a theme?** Drop a single `<id>.json` into `src/themes/builtin/` and run `bun test`.
+- **Testing on Windows or Linux?** Open an issue with your OS version, build result, whether keys appeared, and any terminal output.
+- **Touching macOS capture?** Keep `src-tauri/src/listener/macos.rs` free of off-main-thread Carbon TIS/TSM calls (`TISCopyCurrentKeyboardInputSource`, `TSMGetInputSourceProperty`, `UCKeyTranslate`).
 
-Keep the macOS listener free of TIS/TSM calls (`TISCopyCurrentKeyboardInputSource`, `TSMGetInputSourceProperty`, `UCKeyTranslate`) unless the call is moved onto the main thread — those calls are what caused the original crash.
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## License
 
@@ -177,4 +271,4 @@ MIT. See [LICENSE](LICENSE).
 
 ---
 
-**TL;DR:** it shows every key you press. macOS works today. Windows and Linux are next. Quit it before typing your password.
+**TL;DR:** it shows every key you press, styled in 20+ one-file themes. macOS works today; Windows and Linux are next. Pause or quit before typing your password.

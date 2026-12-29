@@ -1,0 +1,23 @@
+{
+  "$schema": "../src/themes/theme.schema.json",
+  "schemaVersion": 1,
+  "id": "my-custom-theme",
+  "name": "My Custom Theme",
+  "author": "Your Name",
+  "description": "A minimal single-file starter theme for Keytastrophe.",
+  "appearance": "dark",
+  "tags": ["custom"],
+  "palette": {
+    "bg": "#161821",
+    "surface": "#232736",
+    "fg": "#e6e9f2",
+    "fgMuted": "#949db5",
+    "accent": "#7c9cff",
+    "accentSecondary": "#6ad5c8",
+    "border": "rgba(230, 233, 242, 0.14)",
+    "danger": "#f87171"
+  },
+  "hud": {
+    "surfaceMode": "translucent"
+  }
+}
