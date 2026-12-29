@@ -1,8 +1,10 @@
 mod keystroke;
 mod listener;
 mod settings;
+mod themes;
 mod tray;
 mod windows;
+// permissions module wired at integration
 
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
@@ -17,10 +19,16 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             keystroke::start_keystroke_stream,
             settings::get_settings,
-            settings::set_key_count,
-            settings::set_window_visible,
-            settings::set_paused,
+            settings::update_settings,
             settings::reset_window_position,
+            settings::reset_settings,
+            windows::open_settings_window,
+            windows::set_hud_surface_mode,
+            themes::list_custom_themes,
+            themes::save_custom_theme,
+            themes::delete_custom_theme,
+            themes::open_themes_folder,
+            // permissions commands wired at integration
         ])
         .setup(|app| {
             // Live in the menu bar only: no Dock icon and no app switcher entry.
@@ -28,29 +36,58 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let handle = app.handle();
-            let settings = settings::SettingsState::load(handle);
-            let key_count = settings.get().key_count;
-            app.manage(settings);
-            tray::create(handle)?;
+            app.manage(settings::SettingsState::load(handle));
+            let initial = settings::current(handle);
+            let saved_position = settings::saved_hud_position(handle);
 
-            // The window starts hidden so it can be sized and placed before it appears.
+            tray::create(handle)?;
+            themes::start_themes_watcher(handle.clone());
+
+            // The HUD starts hidden so it can be sized and placed before it appears.
             let hud = windows::hud(handle)?;
-            if let Err(error) = windows::place_hud(&hud, key_count) {
+            if let Err(error) = windows::place_hud(
+                &hud,
+                initial.key_count,
+                initial.hud_size,
+                initial.hud_position,
+                saved_position,
+            ) {
                 keystroke::log(format!("could not position the window: {error}"));
             }
-            hud.show()?;
+
+            if initial.click_through
+                && let Err(error) = windows::apply_hud_click_through(handle, true)
+            {
+                keystroke::log(format!("could not enable HUD click-through: {error}"));
+            }
+
+            if initial.window_visible {
+                hud.show()?;
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the floating window (for example with ⌘W) only hides it;
-            // the app keeps running in the menu bar.
-            if window.label() == windows::HUD_LABEL
-                && let WindowEvent::CloseRequested { api, .. } = event
-            {
-                api.prevent_close();
-                if let Err(error) = settings::show_window(window.app_handle(), false) {
-                    keystroke::log(format!("could not hide the window: {error}"));
+            if window.label() != windows::HUD_LABEL {
+                return;
+            }
+
+            match event {
+                // Closing the floating window (for example with ⌘W) only hides it;
+                // the app keeps running in the menu bar.
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    if let Err(error) = settings::show_window(window.app_handle(), false) {
+                        keystroke::log(format!("could not hide the window: {error}"));
+                    }
                 }
+                // Persist user-dragged coordinates while ignoring programmatic moves.
+                WindowEvent::Moved(position)
+                    if !windows::is_programmatic_move(*position)
+                        && window.is_visible().unwrap_or(false) =>
+                {
+                    settings::save_hud_position(window.app_handle(), position.x, position.y);
+                }
+                _ => {}
             }
         })
         .run(tauri::generate_context!())

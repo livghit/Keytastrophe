@@ -1,6 +1,6 @@
 [package]
 name = "keytastrophe"
-version = "0.1.0"
+version = "1.0.0"
 description = "A global keystroke visualizer"
 authors = ["Keytastrophe contributors"]
 edition = "2024"
