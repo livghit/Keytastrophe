@@ -1,0 +1,225 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/livghit/Keytastrophe/main/src/themes/theme.schema.json",
+  "title": "Keytastrophe Theme",
+  "description": "Single-file JSON theme schema (v1) for Keytastrophe built-in and custom user themes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "name", "appearance", "palette"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Optional JSON Schema reference for editor autocomplete and validation."
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Theme format version. Must be 1."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,47}$",
+      "description": "Unique kebab-case slug matching the theme filename (e.g. catppuccin-mocha)."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Human-readable display name shown in the theme picker."
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Theme author or upstream color scheme credit."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "description": "Short one-line description of the theme."
+    },
+    "appearance": {
+      "type": "string",
+      "enum": ["light", "dark"],
+      "description": "Base appearance polarity controlling color-scheme and smart token defaults."
+    },
+    "family": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48,
+      "description": "Optional theme family label (e.g. Catppuccin, Gruvbox, Solarized)."
+    },
+    "pairId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,47}$",
+      "description": "Optional matching counterpart theme ID of the opposite appearance."
+    },
+    "tags": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 24
+      },
+      "description": "Optional tags for browsing and search."
+    },
+    "palette": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bg",
+        "surface",
+        "fg",
+        "fgMuted",
+        "accent",
+        "accentSecondary",
+        "border",
+        "danger"
+      ],
+      "description": "Core 8-color semantic palette. All detailed HUD, keycap, and UI tokens auto-derive from this palette unless explicitly overridden.",
+      "properties": {
+        "bg": { "$ref": "#/definitions/safeCssValue" },
+        "surface": { "$ref": "#/definitions/safeCssValue" },
+        "fg": { "$ref": "#/definitions/safeCssValue" },
+        "fgMuted": { "$ref": "#/definitions/safeCssValue" },
+        "accent": { "$ref": "#/definitions/safeCssValue" },
+        "accentSecondary": { "$ref": "#/definitions/safeCssValue" },
+        "border": { "$ref": "#/definitions/safeCssValue" },
+        "danger": { "$ref": "#/definitions/safeCssValue" }
+      }
+    },
+    "hud": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional overrides for the floating keystroke HUD surface.",
+      "properties": {
+        "surfaceMode": {
+          "type": "string",
+          "enum": ["native-glass", "translucent", "solid"],
+          "default": "translucent",
+          "description": "Rendering mode: native OS glass/acrylic, translucent painted surface with blur, or solid painted surface."
+        },
+        "bg": { "$ref": "#/definitions/safeCssValue" },
+        "bgFallback": { "$ref": "#/definitions/safeCssValue" },
+        "border": { "$ref": "#/definitions/safeCssValue" },
+        "highlight": { "$ref": "#/definitions/safeCssValue" },
+        "shadow": { "$ref": "#/definitions/safeCssValue" },
+        "blur": { "$ref": "#/definitions/safeCssValue" },
+        "radius": { "$ref": "#/definitions/safeCssValue" },
+        "messageFg": { "$ref": "#/definitions/safeCssValue" },
+        "controlBg": { "$ref": "#/definitions/safeCssValue" },
+        "controlFg": { "$ref": "#/definitions/safeCssValue" },
+        "controlBorder": { "$ref": "#/definitions/safeCssValue" },
+        "dangerBg": { "$ref": "#/definitions/safeCssValue" },
+        "dangerFg": { "$ref": "#/definitions/safeCssValue" },
+        "ageFadeStep": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.5,
+          "description": "Opacity drop per key age step (0 = no fade)."
+        },
+        "ageMinOpacity": {
+          "type": "number",
+          "minimum": 0.05,
+          "maximum": 1,
+          "description": "Minimum opacity floor for the oldest visible keycap."
+        }
+      }
+    },
+    "keycap": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional overrides for base, modifier, action, latest, and badge keycap styling.",
+      "properties": {
+        "bg": { "$ref": "#/definitions/safeCssValue" },
+        "fg": { "$ref": "#/definitions/safeCssValue" },
+        "border": { "$ref": "#/definitions/safeCssValue" },
+        "highlight": { "$ref": "#/definitions/safeCssValue" },
+        "shadow": { "$ref": "#/definitions/safeCssValue" },
+        "radius": { "$ref": "#/definitions/safeCssValue" },
+        "modifier": { "$ref": "#/definitions/keycapVariant" },
+        "action": { "$ref": "#/definitions/keycapVariant" },
+        "latest": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "border": { "$ref": "#/definitions/safeCssValue" },
+            "glow": { "$ref": "#/definitions/safeCssValue" }
+          }
+        },
+        "badge": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bg": { "$ref": "#/definitions/safeCssValue" },
+            "fg": { "$ref": "#/definitions/safeCssValue" },
+            "border": { "$ref": "#/definitions/safeCssValue" }
+          }
+        }
+      }
+    },
+    "typography": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional typography overrides for keycaps and UI.",
+      "properties": {
+        "fontFamily": { "$ref": "#/definitions/safeCssValue" },
+        "keycapWeight": {
+          "type": "number",
+          "minimum": 100,
+          "maximum": 900
+        },
+        "wordLetterSpacing": { "$ref": "#/definitions/safeCssValue" }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional overrides for the Settings window chrome and controls.",
+      "properties": {
+        "windowBg": { "$ref": "#/definitions/safeCssValue" },
+        "surface": { "$ref": "#/definitions/safeCssValue" },
+        "surfaceHover": { "$ref": "#/definitions/safeCssValue" },
+        "border": { "$ref": "#/definitions/safeCssValue" },
+        "separator": { "$ref": "#/definitions/safeCssValue" },
+        "fg": { "$ref": "#/definitions/safeCssValue" },
+        "fgMuted": { "$ref": "#/definitions/safeCssValue" },
+        "accent": { "$ref": "#/definitions/safeCssValue" },
+        "accentFg": { "$ref": "#/definitions/safeCssValue" },
+        "controlBg": { "$ref": "#/definitions/safeCssValue" },
+        "controlBgHover": { "$ref": "#/definitions/safeCssValue" },
+        "controlFg": { "$ref": "#/definitions/safeCssValue" },
+        "controlBorder": { "$ref": "#/definitions/safeCssValue" },
+        "switchOffBg": { "$ref": "#/definitions/safeCssValue" },
+        "switchThumb": { "$ref": "#/definitions/safeCssValue" },
+        "danger": { "$ref": "#/definitions/safeCssValue" },
+        "dangerFg": { "$ref": "#/definitions/safeCssValue" },
+        "success": { "$ref": "#/definitions/safeCssValue" },
+        "warning": { "$ref": "#/definitions/safeCssValue" },
+        "focusRing": { "$ref": "#/definitions/safeCssValue" }
+      }
+    }
+  },
+  "definitions": {
+    "safeCssValue": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Safe CSS value (hex, rgb/rgba, hsl, oklch, shadow, length). Semicolons, braces, url(), expression(), @import, </ and control characters are rejected."
+    },
+    "keycapVariant": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bg": { "$ref": "#/definitions/safeCssValue" },
+        "fg": { "$ref": "#/definitions/safeCssValue" },
+        "border": { "$ref": "#/definitions/safeCssValue" },
+        "highlight": { "$ref": "#/definitions/safeCssValue" },
+        "shadow": { "$ref": "#/definitions/safeCssValue" }
+      }
+    }
+  }
+}

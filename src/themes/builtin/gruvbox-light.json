@@ -1,0 +1,76 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "gruvbox-light",
+  "name": "Gruvbox Light",
+  "author": "morhetz",
+  "description": "Warm parchment retro theme with burnt orange and deep teal accents.",
+  "appearance": "light",
+  "family": "Gruvbox",
+  "pairId": "gruvbox-dark",
+  "tags": ["retro", "warm", "popular"],
+  "palette": {
+    "bg": "#fbf1c7",
+    "surface": "#fff9e2",
+    "fg": "#3c3836",
+    "fgMuted": "#7c6f64",
+    "accent": "#af3a03",
+    "accentSecondary": "#076678",
+    "border": "rgba(60, 56, 54, 0.16)",
+    "danger": "#9d0006"
+  },
+  "hud": {
+    "surfaceMode": "translucent",
+    "bg": "rgba(251, 241, 199, 0.92)",
+    "bgFallback": "#fbf1c7",
+    "border": "rgba(175, 58, 3, 0.24)",
+    "highlight": "rgba(255, 255, 255, 0.80)",
+    "shadow": "0 10px 28px rgba(60, 56, 54, 0.16)",
+    "blur": "16px",
+    "dangerBg": "#9d0006",
+    "dangerFg": "#fbf1c7"
+  },
+  "keycap": {
+    "bg": "#fff9e2",
+    "fg": "#3c3836",
+    "border": "rgba(60, 56, 54, 0.16)",
+    "highlight": "rgba(255, 255, 255, 0.92)",
+    "shadow": "0 2px 0 #d5c4a1, 0 3px 6px rgba(60, 56, 54, 0.12)",
+    "modifier": {
+      "bg": "rgba(175, 58, 3, 0.12)",
+      "fg": "#af3a03",
+      "border": "rgba(175, 58, 3, 0.34)",
+      "highlight": "rgba(255, 249, 226, 0.82)"
+    },
+    "action": {
+      "bg": "rgba(7, 102, 120, 0.12)",
+      "fg": "#076678",
+      "border": "rgba(7, 102, 120, 0.32)",
+      "highlight": "rgba(255, 249, 226, 0.82)"
+    },
+    "latest": {
+      "border": "rgba(175, 58, 3, 0.58)",
+      "glow": "0 0 10px rgba(175, 58, 3, 0.18)"
+    },
+    "badge": {
+      "bg": "#af3a03",
+      "fg": "#fbf1c7",
+      "border": "transparent"
+    }
+  },
+  "ui": {
+    "windowBg": "#fbf1c7",
+    "surface": "#f2e5bc",
+    "surfaceHover": "#ebdbb2",
+    "border": "rgba(60, 56, 54, 0.14)",
+    "separator": "rgba(60, 56, 54, 0.11)",
+    "accent": "#af3a03",
+    "accentFg": "#fbf1c7",
+    "controlBg": "#fff9e2",
+    "controlBgHover": "#f2e5bc",
+    "switchOffBg": "#d5c4a1",
+    "switchThumb": "#fbf1c7",
+    "success": "#79740e",
+    "warning": "#b57614"
+  }
+}

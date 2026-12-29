@@ -1,0 +1,76 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "solarized-light",
+  "name": "Solarized Light",
+  "author": "Ethan Schoonover",
+  "description": "Warm cream Solarized light palette with calibrated blue and cyan keys.",
+  "appearance": "light",
+  "family": "Solarized",
+  "pairId": "solarized-dark",
+  "tags": ["classic", "scientific", "warm"],
+  "palette": {
+    "bg": "#fdf6e3",
+    "surface": "#fffdf5",
+    "fg": "#586e75",
+    "fgMuted": "#839496",
+    "accent": "#268bd2",
+    "accentSecondary": "#2aa198",
+    "border": "rgba(88, 110, 117, 0.18)",
+    "danger": "#dc322f"
+  },
+  "hud": {
+    "surfaceMode": "translucent",
+    "bg": "rgba(253, 246, 227, 0.92)",
+    "bgFallback": "#fdf6e3",
+    "border": "rgba(38, 139, 210, 0.24)",
+    "highlight": "rgba(255, 255, 255, 0.85)",
+    "shadow": "0 10px 28px rgba(88, 110, 117, 0.14)",
+    "blur": "16px",
+    "dangerBg": "#dc322f",
+    "dangerFg": "#fdf6e3"
+  },
+  "keycap": {
+    "bg": "#fffdf5",
+    "fg": "#475b62",
+    "border": "rgba(88, 110, 117, 0.18)",
+    "highlight": "rgba(255, 255, 255, 0.94)",
+    "shadow": "0 2px 0 #ddd5bf, 0 3px 6px rgba(88, 110, 117, 0.10)",
+    "modifier": {
+      "bg": "rgba(38, 139, 210, 0.12)",
+      "fg": "#1e74b3",
+      "border": "rgba(38, 139, 210, 0.34)",
+      "highlight": "rgba(255, 253, 245, 0.82)"
+    },
+    "action": {
+      "bg": "rgba(42, 161, 152, 0.12)",
+      "fg": "#1e837b",
+      "border": "rgba(42, 161, 152, 0.34)",
+      "highlight": "rgba(255, 253, 245, 0.82)"
+    },
+    "latest": {
+      "border": "rgba(38, 139, 210, 0.56)",
+      "glow": "0 0 10px rgba(38, 139, 210, 0.16)"
+    },
+    "badge": {
+      "bg": "#268bd2",
+      "fg": "#fdf6e3",
+      "border": "transparent"
+    }
+  },
+  "ui": {
+    "windowBg": "#fdf6e3",
+    "surface": "#f3ecd8",
+    "surfaceHover": "#eee8d5",
+    "border": "rgba(88, 110, 117, 0.15)",
+    "separator": "rgba(88, 110, 117, 0.11)",
+    "accent": "#268bd2",
+    "accentFg": "#ffffff",
+    "controlBg": "#fffdf5",
+    "controlBgHover": "#f5efdc",
+    "switchOffBg": "#d5ceb8",
+    "switchThumb": "#ffffff",
+    "success": "#859900",
+    "warning": "#b58900"
+  }
+}

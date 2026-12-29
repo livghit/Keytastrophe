@@ -1,0 +1,75 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "nord",
+  "name": "Nord",
+  "author": "Arctic Ice Studio",
+  "description": "Arctic north-bluish dark palette with Polar Night surfaces and Frost accents.",
+  "appearance": "dark",
+  "family": "Nord",
+  "tags": ["arctic", "calm", "popular"],
+  "palette": {
+    "bg": "#2e3440",
+    "surface": "#3b4252",
+    "fg": "#eceff4",
+    "fgMuted": "#9aa7bc",
+    "accent": "#88c0d0",
+    "accentSecondary": "#81a1c1",
+    "border": "rgba(216, 222, 233, 0.14)",
+    "danger": "#bf616a"
+  },
+  "hud": {
+    "surfaceMode": "translucent",
+    "bg": "rgba(46, 52, 64, 0.90)",
+    "bgFallback": "#2e3440",
+    "border": "rgba(136, 192, 208, 0.24)",
+    "highlight": "rgba(236, 239, 244, 0.08)",
+    "shadow": "0 12px 32px rgba(20, 24, 31, 0.48)",
+    "blur": "18px",
+    "dangerBg": "#bf616a",
+    "dangerFg": "#eceff4"
+  },
+  "keycap": {
+    "bg": "#3b4252",
+    "fg": "#eceff4",
+    "border": "rgba(216, 222, 233, 0.14)",
+    "highlight": "rgba(236, 239, 244, 0.10)",
+    "shadow": "0 2px 0 #232832, 0 3px 8px rgba(20, 24, 31, 0.36)",
+    "modifier": {
+      "bg": "rgba(136, 192, 208, 0.18)",
+      "fg": "#88c0d0",
+      "border": "rgba(136, 192, 208, 0.40)",
+      "highlight": "rgba(136, 192, 208, 0.22)"
+    },
+    "action": {
+      "bg": "rgba(129, 161, 193, 0.18)",
+      "fg": "#8fbcbb",
+      "border": "rgba(143, 188, 187, 0.36)",
+      "highlight": "rgba(143, 188, 187, 0.20)"
+    },
+    "latest": {
+      "border": "rgba(136, 192, 208, 0.68)",
+      "glow": "0 0 12px rgba(136, 192, 208, 0.24)"
+    },
+    "badge": {
+      "bg": "#88c0d0",
+      "fg": "#2e3440",
+      "border": "transparent"
+    }
+  },
+  "ui": {
+    "windowBg": "#2e3440",
+    "surface": "#353c4a",
+    "surfaceHover": "#434c5e",
+    "border": "rgba(216, 222, 233, 0.10)",
+    "separator": "rgba(216, 222, 233, 0.08)",
+    "accent": "#88c0d0",
+    "accentFg": "#2e3440",
+    "controlBg": "#434c5e",
+    "controlBgHover": "#4c566a",
+    "switchOffBg": "#4c566a",
+    "switchThumb": "#eceff4",
+    "success": "#a3be8c",
+    "warning": "#ebcb8b"
+  }
+}

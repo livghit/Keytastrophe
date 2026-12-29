@@ -1,0 +1,76 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "gruvbox-dark",
+  "name": "Gruvbox Dark",
+  "author": "morhetz",
+  "description": "Retro groove warm dark theme with amber gold and aqua accents.",
+  "appearance": "dark",
+  "family": "Gruvbox",
+  "pairId": "gruvbox-light",
+  "tags": ["retro", "warm", "popular"],
+  "palette": {
+    "bg": "#282828",
+    "surface": "#3c3836",
+    "fg": "#ebdbb2",
+    "fgMuted": "#a89984",
+    "accent": "#fabd2f",
+    "accentSecondary": "#8ec07c",
+    "border": "rgba(235, 219, 178, 0.14)",
+    "danger": "#fb4934"
+  },
+  "hud": {
+    "surfaceMode": "translucent",
+    "bg": "rgba(40, 40, 40, 0.92)",
+    "bgFallback": "#282828",
+    "border": "rgba(250, 189, 47, 0.24)",
+    "highlight": "rgba(235, 219, 178, 0.08)",
+    "shadow": "0 12px 32px rgba(18, 18, 18, 0.54)",
+    "blur": "16px",
+    "dangerBg": "#fb4934",
+    "dangerFg": "#1d2021"
+  },
+  "keycap": {
+    "bg": "#3c3836",
+    "fg": "#ebdbb2",
+    "border": "rgba(235, 219, 178, 0.15)",
+    "highlight": "rgba(235, 219, 178, 0.10)",
+    "shadow": "0 2px 0 #1d2021, 0 3px 8px rgba(18, 18, 18, 0.42)",
+    "modifier": {
+      "bg": "rgba(250, 189, 47, 0.18)",
+      "fg": "#fabd2f",
+      "border": "rgba(250, 189, 47, 0.42)",
+      "highlight": "rgba(250, 189, 47, 0.22)"
+    },
+    "action": {
+      "bg": "rgba(142, 192, 124, 0.18)",
+      "fg": "#8ec07c",
+      "border": "rgba(142, 192, 124, 0.38)",
+      "highlight": "rgba(142, 192, 124, 0.20)"
+    },
+    "latest": {
+      "border": "rgba(254, 128, 25, 0.72)",
+      "glow": "0 0 12px rgba(254, 128, 25, 0.24)"
+    },
+    "badge": {
+      "bg": "#fe8019",
+      "fg": "#1d2021",
+      "border": "transparent"
+    }
+  },
+  "ui": {
+    "windowBg": "#282828",
+    "surface": "#32302f",
+    "surfaceHover": "#3c3836",
+    "border": "rgba(235, 219, 178, 0.10)",
+    "separator": "rgba(235, 219, 178, 0.08)",
+    "accent": "#fabd2f",
+    "accentFg": "#1d2021",
+    "controlBg": "#3c3836",
+    "controlBgHover": "#504945",
+    "switchOffBg": "#504945",
+    "switchThumb": "#ebdbb2",
+    "success": "#b8bb26",
+    "warning": "#fe8019"
+  }
+}

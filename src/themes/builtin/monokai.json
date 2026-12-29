@@ -1,0 +1,75 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "monokai",
+  "name": "Monokai",
+  "author": "Wimer Hazenberg",
+  "description": "Timeless high-contrast charcoal palette with vivid magenta, cyan, and lime.",
+  "appearance": "dark",
+  "family": "Monokai",
+  "tags": ["classic", "vibrant", "high-contrast"],
+  "palette": {
+    "bg": "#272822",
+    "surface": "#383830",
+    "fg": "#f8f8f2",
+    "fgMuted": "#a59f85",
+    "accent": "#f92672",
+    "accentSecondary": "#66d9ef",
+    "border": "rgba(248, 248, 242, 0.14)",
+    "danger": "#f92672"
+  },
+  "hud": {
+    "surfaceMode": "translucent",
+    "bg": "rgba(39, 40, 34, 0.92)",
+    "bgFallback": "#272822",
+    "border": "rgba(249, 38, 114, 0.28)",
+    "highlight": "rgba(248, 248, 242, 0.08)",
+    "shadow": "0 12px 32px rgba(16, 16, 13, 0.54)",
+    "blur": "16px",
+    "dangerBg": "#f92672",
+    "dangerFg": "#ffffff"
+  },
+  "keycap": {
+    "bg": "#383830",
+    "fg": "#f8f8f2",
+    "border": "rgba(248, 248, 242, 0.15)",
+    "highlight": "rgba(248, 248, 242, 0.10)",
+    "shadow": "0 2px 0 #1b1c18, 0 3px 8px rgba(16, 16, 13, 0.42)",
+    "modifier": {
+      "bg": "rgba(249, 38, 114, 0.20)",
+      "fg": "#ff5c93",
+      "border": "rgba(249, 38, 114, 0.46)",
+      "highlight": "rgba(249, 38, 114, 0.24)"
+    },
+    "action": {
+      "bg": "rgba(102, 217, 239, 0.18)",
+      "fg": "#66d9ef",
+      "border": "rgba(102, 217, 239, 0.40)",
+      "highlight": "rgba(102, 217, 239, 0.22)"
+    },
+    "latest": {
+      "border": "rgba(166, 226, 46, 0.72)",
+      "glow": "0 0 12px rgba(166, 226, 46, 0.22)"
+    },
+    "badge": {
+      "bg": "#a6e22e",
+      "fg": "#1e1f1c",
+      "border": "transparent"
+    }
+  },
+  "ui": {
+    "windowBg": "#272822",
+    "surface": "#30312a",
+    "surfaceHover": "#3e3d32",
+    "border": "rgba(248, 248, 242, 0.11)",
+    "separator": "rgba(248, 248, 242, 0.09)",
+    "accent": "#a6e22e",
+    "accentFg": "#1e1f1c",
+    "controlBg": "#383830",
+    "controlBgHover": "#49483e",
+    "switchOffBg": "#49483e",
+    "switchThumb": "#f8f8f2",
+    "success": "#a6e22e",
+    "warning": "#fd971f"
+  }
+}

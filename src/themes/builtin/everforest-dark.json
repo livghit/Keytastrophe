@@ -1,0 +1,75 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "everforest-dark",
+  "name": "Everforest Dark",
+  "author": "sainnhe",
+  "description": "Comfortable forest-green dark palette with sage, aqua, and warm amber tones.",
+  "appearance": "dark",
+  "family": "Everforest",
+  "tags": ["nature", "calm", "cozy"],
+  "palette": {
+    "bg": "#2d353b",
+    "surface": "#3a454b",
+    "fg": "#d3c6aa",
+    "fgMuted": "#9da9a0",
+    "accent": "#a7c080",
+    "accentSecondary": "#83c092",
+    "border": "rgba(211, 198, 170, 0.15)",
+    "danger": "#e67e80"
+  },
+  "hud": {
+    "surfaceMode": "translucent",
+    "bg": "rgba(45, 53, 59, 0.92)",
+    "bgFallback": "#2d353b",
+    "border": "rgba(167, 192, 128, 0.25)",
+    "highlight": "rgba(211, 198, 170, 0.08)",
+    "shadow": "0 12px 32px rgba(21, 26, 29, 0.52)",
+    "blur": "16px",
+    "dangerBg": "#e67e80",
+    "dangerFg": "#232a2e"
+  },
+  "keycap": {
+    "bg": "#3a454b",
+    "fg": "#d3c6aa",
+    "border": "rgba(211, 198, 170, 0.15)",
+    "highlight": "rgba(211, 198, 170, 0.09)",
+    "shadow": "0 2px 0 #232a2e, 0 3px 8px rgba(21, 26, 29, 0.40)",
+    "modifier": {
+      "bg": "rgba(167, 192, 128, 0.18)",
+      "fg": "#a7c080",
+      "border": "rgba(167, 192, 128, 0.40)",
+      "highlight": "rgba(167, 192, 128, 0.22)"
+    },
+    "action": {
+      "bg": "rgba(127, 187, 179, 0.18)",
+      "fg": "#7fbbb3",
+      "border": "rgba(127, 187, 179, 0.36)",
+      "highlight": "rgba(127, 187, 179, 0.20)"
+    },
+    "latest": {
+      "border": "rgba(219, 188, 127, 0.68)",
+      "glow": "0 0 12px rgba(219, 188, 127, 0.22)"
+    },
+    "badge": {
+      "bg": "#a7c080",
+      "fg": "#232a2e",
+      "border": "transparent"
+    }
+  },
+  "ui": {
+    "windowBg": "#2d353b",
+    "surface": "#343f44",
+    "surfaceHover": "#3d484d",
+    "border": "rgba(211, 198, 170, 0.11)",
+    "separator": "rgba(211, 198, 170, 0.09)",
+    "accent": "#a7c080",
+    "accentFg": "#232a2e",
+    "controlBg": "#3d484d",
+    "controlBgHover": "#475258",
+    "switchOffBg": "#4f585e",
+    "switchThumb": "#d3c6aa",
+    "success": "#a7c080",
+    "warning": "#dbbc7f"
+  }
+}

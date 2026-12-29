@@ -1,0 +1,76 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "tokyo-night-day",
+  "name": "Tokyo Night Day",
+  "author": "Enkia",
+  "description": "Crisp daylight edition of Tokyo Night with cobalt and violet highlights.",
+  "appearance": "light",
+  "family": "Tokyo Night",
+  "pairId": "tokyo-night",
+  "tags": ["clean", "popular", "coding"],
+  "palette": {
+    "bg": "#e1e2e7",
+    "surface": "#f5f6fa",
+    "fg": "#3760bf",
+    "fgMuted": "#6172b0",
+    "accent": "#2e7de9",
+    "accentSecondary": "#9854f1",
+    "border": "rgba(55, 96, 191, 0.18)",
+    "danger": "#f52a65"
+  },
+  "hud": {
+    "surfaceMode": "translucent",
+    "bg": "rgba(225, 226, 231, 0.90)",
+    "bgFallback": "#e1e2e7",
+    "border": "rgba(46, 125, 233, 0.24)",
+    "highlight": "rgba(255, 255, 255, 0.85)",
+    "shadow": "0 10px 28px rgba(55, 96, 191, 0.14)",
+    "blur": "18px",
+    "dangerBg": "#f52a65",
+    "dangerFg": "#ffffff"
+  },
+  "keycap": {
+    "bg": "#f5f6fa",
+    "fg": "#2c4ea3",
+    "border": "rgba(55, 96, 191, 0.16)",
+    "highlight": "rgba(255, 255, 255, 0.96)",
+    "shadow": "0 2px 0 #c4c8da, 0 3px 6px rgba(55, 96, 191, 0.10)",
+    "modifier": {
+      "bg": "rgba(46, 125, 233, 0.13)",
+      "fg": "#1e66d0",
+      "border": "rgba(46, 125, 233, 0.34)",
+      "highlight": "rgba(255, 255, 255, 0.82)"
+    },
+    "action": {
+      "bg": "rgba(152, 84, 241, 0.12)",
+      "fg": "#7847bd",
+      "border": "rgba(152, 84, 241, 0.32)",
+      "highlight": "rgba(255, 255, 255, 0.82)"
+    },
+    "latest": {
+      "border": "rgba(46, 125, 233, 0.58)",
+      "glow": "0 0 10px rgba(46, 125, 233, 0.18)"
+    },
+    "badge": {
+      "bg": "#2e7de9",
+      "fg": "#ffffff",
+      "border": "transparent"
+    }
+  },
+  "ui": {
+    "windowBg": "#e1e2e7",
+    "surface": "#ebedf3",
+    "surfaceHover": "#d5d8e2",
+    "border": "rgba(55, 96, 191, 0.14)",
+    "separator": "rgba(55, 96, 191, 0.10)",
+    "accent": "#2e7de9",
+    "accentFg": "#ffffff",
+    "controlBg": "#f5f6fa",
+    "controlBgHover": "#ffffff",
+    "switchOffBg": "#b8bdd2",
+    "switchThumb": "#ffffff",
+    "success": "#587539",
+    "warning": "#8c6c3e"
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "catppuccin-mocha",
+  "name": "Catppuccin Mocha",
+  "author": "Catppuccin",
+  "description": "Soothing pastel dark theme with mauve modifiers and sapphire actions.",
+  "appearance": "dark",
+  "family": "Catppuccin",
+  "pairId": "catppuccin-latte",
+  "tags": ["pastel", "popular", "cozy"],
+  "palette": {
+    "bg": "#1e1e2e",
+    "surface": "#313244",
+    "fg": "#cdd6f4",
+    "fgMuted": "#a6adc8",
+    "accent": "#cba6f7",
+    "accentSecondary": "#89b4fa",
+    "border": "rgba(205, 214, 244, 0.14)",
+    "danger": "#f38ba8"
+  },
+  "hud": {
+    "surfaceMode": "translucent",
+    "bg": "rgba(30, 30, 46, 0.90)",
+    "bgFallback": "#1e1e2e",
+    "border": "rgba(203, 166, 247, 0.24)",
+    "highlight": "rgba(255, 255, 255, 0.08)",
+    "shadow": "0 12px 32px rgba(17, 17, 27, 0.52)",
+    "blur": "18px",
+    "dangerBg": "#f38ba8",
+    "dangerFg": "#11111b"
+  },
+  "keycap": {
+    "bg": "#313244",
+    "fg": "#cdd6f4",
+    "border": "rgba(205, 214, 244, 0.14)",
+    "highlight": "rgba(255, 255, 255, 0.10)",
+    "shadow": "0 2px 0 #181825, 0 3px 8px rgba(17, 17, 27, 0.38)",
+    "modifier": {
+      "bg": "rgba(203, 166, 247, 0.20)",
+      "fg": "#cba6f7",
+      "border": "rgba(203, 166, 247, 0.42)",
+      "highlight": "rgba(203, 166, 247, 0.24)"
+    },
+    "action": {
+      "bg": "rgba(137, 180, 250, 0.18)",
+      "fg": "#89b4fa",
+      "border": "rgba(137, 180, 250, 0.36)",
+      "highlight": "rgba(137, 180, 250, 0.22)"
+    },
+    "latest": {
+      "border": "rgba(203, 166, 247, 0.68)",
+      "glow": "0 0 12px rgba(203, 166, 247, 0.24)"
+    },
+    "badge": {
+      "bg": "#cba6f7",
+      "fg": "#11111b",
+      "border": "transparent"
+    }
+  },
+  "ui": {
+    "windowBg": "#1e1e2e",
+    "surface": "#262637",
+    "surfaceHover": "#313244",
+    "border": "rgba(205, 214, 244, 0.10)",
+    "separator": "rgba(205, 214, 244, 0.08)",
+    "accent": "#cba6f7",
+    "accentFg": "#11111b",
+    "controlBg": "#313244",
+    "controlBgHover": "#45475a",
+    "switchOffBg": "#45475a",
+    "switchThumb": "#cdd6f4",
+    "success": "#a6e3a1",
+    "warning": "#f9e2af"
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "dracula",
+  "name": "Dracula",
+  "author": "Dracula Theme",
+  "description": "Iconic vampire dark palette with vibrant purple, pink, and cyan accents.",
+  "appearance": "dark",
+  "family": "Dracula",
+  "tags": ["vibrant", "popular", "coding"],
+  "palette": {
+    "bg": "#282a36",
+    "surface": "#383b4d",
+    "fg": "#f8f8f2",
+    "fgMuted": "#9aa5ce",
+    "accent": "#bd93f9",
+    "accentSecondary": "#ff79c6",
+    "border": "rgba(189, 147, 249, 0.22)",
+    "danger": "#ff5555"
+  },
+  "hud": {
+    "surfaceMode": "translucent",
+    "bg": "rgba(40, 42, 54, 0.90)",
+    "bgFallback": "#282a36",
+    "border": "rgba(189, 147, 249, 0.30)",
+    "highlight": "rgba(248, 248, 242, 0.08)",
+    "shadow": "0 14px 36px rgba(15, 16, 22, 0.54)",
+    "blur": "18px",
+    "dangerBg": "#ff5555",
+    "dangerFg": "#ffffff"
+  },
+  "keycap": {
+    "bg": "#383b4d",
+    "fg": "#f8f8f2",
+    "border": "rgba(248, 248, 242, 0.14)",
+    "highlight": "rgba(248, 248, 242, 0.11)",
+    "shadow": "0 2px 0 #1c1e26, 0 3px 8px rgba(15, 16, 22, 0.42)",
+    "modifier": {
+      "bg": "rgba(189, 147, 249, 0.22)",
+      "fg": "#bd93f9",
+      "border": "rgba(189, 147, 249, 0.46)",
+      "highlight": "rgba(189, 147, 249, 0.26)"
+    },
+    "action": {
+      "bg": "rgba(255, 121, 198, 0.18)",
+      "fg": "#ff79c6",
+      "border": "rgba(255, 121, 198, 0.40)",
+      "highlight": "rgba(255, 121, 198, 0.22)"
+    },
+    "latest": {
+      "border": "rgba(139, 233, 253, 0.72)",
+      "glow": "0 0 12px rgba(139, 233, 253, 0.26)"
+    },
+    "badge": {
+      "bg": "#ff79c6",
+      "fg": "#1e1f29",
+      "border": "transparent"
+    }
+  },
+  "ui": {
+    "windowBg": "#282a36",
+    "surface": "#313344",
+    "surfaceHover": "#44475a",
+    "border": "rgba(248, 248, 242, 0.10)",
+    "separator": "rgba(248, 248, 242, 0.08)",
+    "accent": "#bd93f9",
+    "accentFg": "#1e1f29",
+    "controlBg": "#44475a",
+    "controlBgHover": "#52566e",
+    "switchOffBg": "#4e5268",
+    "switchThumb": "#f8f8f2",
+    "success": "#50fa7b",
+    "warning": "#f1fa8c"
+  }
+}

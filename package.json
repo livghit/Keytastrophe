@@ -1,7 +1,7 @@
 {
   "name": "keytastrophe",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "A global keystroke visualizer",
   "license": "MIT",
   "type": "module",
@@ -9,6 +9,7 @@
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "check": "vue-tsc --noEmit",
+    "test": "bun test",
     "preview": "vite preview",
     "tauri": "tauri"
   },

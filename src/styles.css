@@ -1,29 +1,94 @@
 :root {
   color-scheme: light dark;
 
-  /* Label colors tuned to sit on Liquid Glass / HUD material. */
-  --label: rgba(0, 0, 0, 0.85);
-  --label-secondary: rgba(0, 0, 0, 0.5);
-  --keycap-fill: rgba(255, 255, 255, 0.72);
-  --keycap-edge: rgba(0, 0, 0, 0.08);
-  --keycap-highlight: rgba(255, 255, 255, 0.9);
-  --keycap-shadow: 0 1px 1px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
-  --danger: #ff3b30;
-  --focus-ring: #007aff;
+  /* Safe pre-hydration defaults matching Liquid Glass Light; overridden on
+     startup by `applyThemeToDocument()` with the active theme's `--st-*` tokens. */
+  --st-hud-bg: transparent;
+  --st-hud-bg-fallback: rgba(246, 246, 246, 0.94);
+  --st-hud-border: rgba(0, 0, 0, 0.12);
+  --st-hud-highlight: rgba(255, 255, 255, 0.85);
+  --st-hud-shadow: 0 10px 28px rgba(0, 0, 0, 0.12);
+  --st-hud-blur: 20px;
+  --st-hud-radius: 25px;
+  --st-hud-message-fg: rgba(0, 0, 0, 0.52);
+  --st-hud-control-bg: rgba(255, 255, 255, 0.74);
+  --st-hud-control-fg: rgba(0, 0, 0, 0.56);
+  --st-hud-control-border: rgba(0, 0, 0, 0.1);
+  --st-hud-danger-bg: #ff3b30;
+  --st-hud-danger-fg: #ffffff;
+  --st-hud-age-fade-step: 0.11;
+  --st-hud-age-min-opacity: 0.36;
 
-  /* Used where the OS can't draw a native material behind the window. */
-  --hud-fallback: rgba(246, 246, 246, 0.94);
-  --hud-stroke: rgba(0, 0, 0, 0.12);
+  --st-key-bg: rgba(255, 255, 255, 0.74);
+  --st-key-fg: rgba(0, 0, 0, 0.86);
+  --st-key-border: rgba(0, 0, 0, 0.08);
+  --st-key-highlight: rgba(255, 255, 255, 0.92);
+  --st-key-shadow: 0 1px 1px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
+  --st-key-radius: 11px;
 
-  /* Settings window. */
-  --window-bg: #ececec;
-  --group-bg: rgba(0, 0, 0, 0.035);
-  --group-border: rgba(0, 0, 0, 0.06);
-  --separator: rgba(0, 0, 0, 0.1);
+  --st-key-mod-bg: rgba(0, 122, 255, 0.14);
+  --st-key-mod-fg: #005ec4;
+  --st-key-mod-border: rgba(0, 122, 255, 0.28);
+  --st-key-mod-highlight: rgba(255, 255, 255, 0.86);
+  --st-key-mod-shadow: var(--st-key-shadow);
 
-  font-family:
+  --st-key-act-bg: rgba(255, 255, 255, 0.88);
+  --st-key-act-fg: rgba(0, 0, 0, 0.78);
+  --st-key-act-border: rgba(0, 0, 0, 0.11);
+  --st-key-act-highlight: rgba(255, 255, 255, 0.96);
+  --st-key-act-shadow: var(--st-key-shadow);
+
+  --st-key-latest-border: rgba(0, 122, 255, 0.42);
+  --st-key-latest-glow: 0 0 10px rgba(0, 122, 255, 0.14);
+
+  --st-key-badge-bg: #007aff;
+  --st-key-badge-fg: #ffffff;
+  --st-key-badge-border: rgba(255, 255, 255, 0.4);
+
+  --st-font-family:
     system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica,
     Arial, sans-serif;
+  --st-key-weight: 500;
+  --st-key-word-spacing: 0.01em;
+
+  --st-ui-window-bg: #ececec;
+  --st-ui-surface: rgba(0, 0, 0, 0.035);
+  --st-ui-surface-hover: rgba(0, 0, 0, 0.065);
+  --st-ui-border: rgba(0, 0, 0, 0.07);
+  --st-ui-separator: rgba(0, 0, 0, 0.1);
+  --st-ui-fg: rgba(0, 0, 0, 0.86);
+  --st-ui-fg-muted: rgba(0, 0, 0, 0.52);
+  --st-ui-accent: #007aff;
+  --st-ui-accent-fg: #ffffff;
+  --st-ui-control-bg: #ffffff;
+  --st-ui-control-bg-hover: #f5f5f7;
+  --st-ui-control-fg: rgba(0, 0, 0, 0.86);
+  --st-ui-control-border: rgba(0, 0, 0, 0.12);
+  --st-ui-switch-off-bg: rgba(0, 0, 0, 0.18);
+  --st-ui-switch-thumb: #ffffff;
+  --st-ui-danger: #ff3b30;
+  --st-ui-danger-fg: #ffffff;
+  --st-ui-success: #28a745;
+  --st-ui-warning: #d97706;
+  --st-ui-focus-ring: #007aff;
+
+  /* Compatibility aliases for pre-v1 components; mapped directly to `--st-*`. */
+  --label: var(--st-ui-fg);
+  --label-secondary: var(--st-ui-fg-muted);
+  --keycap-fill: var(--st-key-bg);
+  --keycap-edge: var(--st-key-border);
+  --keycap-highlight: var(--st-key-highlight);
+  --keycap-shadow: var(--st-key-shadow);
+  --danger: var(--st-ui-danger);
+  --focus-ring: var(--st-ui-focus-ring);
+  --hud-fallback: var(--st-hud-bg-fallback);
+  --hud-stroke: var(--st-hud-border);
+  --window-bg: var(--st-ui-window-bg);
+  --group-bg: var(--st-ui-surface);
+  --group-border: var(--st-ui-border);
+  --separator: var(--st-ui-separator);
+
+  font-family: var(--st-font-family);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -33,30 +98,68 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --label: rgba(255, 255, 255, 0.92);
-    --label-secondary: rgba(255, 255, 255, 0.55);
-    --keycap-fill: rgba(255, 255, 255, 0.14);
-    --keycap-edge: rgba(255, 255, 255, 0.08);
-    --keycap-highlight: rgba(255, 255, 255, 0.22);
-    --keycap-shadow: 0 1px 1px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.2);
-    --danger: #ff453a;
-    --focus-ring: #0a84ff;
+    --st-hud-bg-fallback: rgba(30, 30, 32, 0.94);
+    --st-hud-border: rgba(255, 255, 255, 0.12);
+    --st-hud-highlight: rgba(255, 255, 255, 0.16);
+    --st-hud-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+    --st-hud-message-fg: rgba(255, 255, 255, 0.58);
+    --st-hud-control-bg: rgba(255, 255, 255, 0.14);
+    --st-hud-control-fg: rgba(255, 255, 255, 0.68);
+    --st-hud-control-border: rgba(255, 255, 255, 0.12);
+    --st-hud-danger-bg: #ff453a;
 
-    --hud-fallback: rgba(30, 30, 32, 0.94);
-    --hud-stroke: rgba(255, 255, 255, 0.12);
+    --st-key-bg: rgba(255, 255, 255, 0.14);
+    --st-key-fg: rgba(255, 255, 255, 0.92);
+    --st-key-border: rgba(255, 255, 255, 0.1);
+    --st-key-highlight: rgba(255, 255, 255, 0.22);
+    --st-key-shadow:
+      0 1px 1px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.2);
 
-    --window-bg: #1e1e1e;
-    --group-bg: rgba(255, 255, 255, 0.05);
-    --group-border: rgba(255, 255, 255, 0.07);
-    --separator: rgba(255, 255, 255, 0.1);
+    --st-key-mod-bg: rgba(10, 132, 255, 0.24);
+    --st-key-mod-fg: #7cc4ff;
+    --st-key-mod-border: rgba(100, 210, 255, 0.28);
+    --st-key-mod-highlight: rgba(124, 196, 255, 0.28);
+
+    --st-key-act-bg: rgba(255, 255, 255, 0.19);
+    --st-key-act-fg: rgba(255, 255, 255, 0.96);
+    --st-key-act-border: rgba(255, 255, 255, 0.16);
+    --st-key-act-highlight: rgba(255, 255, 255, 0.26);
+
+    --st-key-latest-border: rgba(255, 255, 255, 0.32);
+    --st-key-latest-glow: 0 0 10px rgba(255, 255, 255, 0.12);
+
+    --st-key-badge-bg: #0a84ff;
+
+    --st-ui-window-bg: #1e1e1e;
+    --st-ui-surface: rgba(255, 255, 255, 0.05);
+    --st-ui-surface-hover: rgba(255, 255, 255, 0.09);
+    --st-ui-border: rgba(255, 255, 255, 0.08);
+    --st-ui-separator: rgba(255, 255, 255, 0.1);
+    --st-ui-fg: rgba(255, 255, 255, 0.92);
+    --st-ui-fg-muted: rgba(255, 255, 255, 0.56);
+    --st-ui-accent: #0a84ff;
+    --st-ui-control-bg: rgba(255, 255, 255, 0.09);
+    --st-ui-control-bg-hover: rgba(255, 255, 255, 0.15);
+    --st-ui-control-fg: rgba(255, 255, 255, 0.92);
+    --st-ui-control-border: rgba(255, 255, 255, 0.14);
+    --st-ui-switch-off-bg: rgba(255, 255, 255, 0.18);
+    --st-ui-danger: #ff453a;
+    --st-ui-success: #30d158;
+    --st-ui-warning: #ffd60a;
+    --st-ui-focus-ring: #0a84ff;
   }
+}
+
+:root[data-window="hud"] {
+  --label: var(--st-key-fg);
+  --label-secondary: var(--st-hud-message-fg);
 }
 
 * {
   box-sizing: border-box;
 }
 
-/* The floating window is transparent; the HUD draws its own surface. */
+/* The floating HUD window is transparent and non-scrolling; the HUD draws its own surface. */
 html,
 body,
 #app {
@@ -66,17 +169,73 @@ body,
   background: transparent;
 }
 
+:root[data-window="settings"] {
+  background: var(--st-ui-window-bg);
+}
+
 :root[data-window="settings"] body {
-  background: var(--window-bg);
+  background: var(--st-ui-window-bg);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+  scrollbar-gutter: stable;
+}
+
+:root[data-window="settings"] #app {
+  height: auto;
+  min-height: 100%;
+  overflow: visible;
 }
 
 body {
-  color: var(--label);
+  color: var(--st-ui-fg);
+  font-family: var(--st-font-family);
   cursor: default;
   -webkit-user-select: none;
   user-select: none;
 }
 
-button {
+button,
+input,
+select,
+textarea {
   font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--st-ui-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Subtle themed scrollbars for the Settings window. */
+:root[data-window="settings"] body::-webkit-scrollbar {
+  width: 8px;
+}
+
+:root[data-window="settings"] body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:root[data-window="settings"] body::-webkit-scrollbar-thumb {
+  background: var(--st-ui-border);
+  border-radius: 999px;
+}
+
+:root[data-window="settings"] body::-webkit-scrollbar-thumb:hover {
+  background: var(--st-ui-fg-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-window="settings"] body {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

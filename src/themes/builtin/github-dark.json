@@ -1,0 +1,77 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "github-dark",
+  "name": "GitHub Dark",
+  "author": "GitHub",
+  "description": "Crisp GitHub Primer dark canvas with clear contrast and signature blue accents.",
+  "appearance": "dark",
+  "family": "GitHub",
+  "pairId": "github-light",
+  "tags": ["clean", "minimal", "coding"],
+  "palette": {
+    "bg": "#0d1117",
+    "surface": "#21262d",
+    "fg": "#e6edf3",
+    "fgMuted": "#8b949e",
+    "accent": "#58a6ff",
+    "accentSecondary": "#bc8cff",
+    "border": "#30363d",
+    "danger": "#f85149"
+  },
+  "hud": {
+    "surfaceMode": "translucent",
+    "bg": "rgba(13, 17, 23, 0.92)",
+    "bgFallback": "#0d1117",
+    "border": "#30363d",
+    "highlight": "rgba(230, 237, 243, 0.08)",
+    "shadow": "0 12px 32px rgba(1, 4, 9, 0.60)",
+    "blur": "18px",
+    "dangerBg": "#f85149",
+    "dangerFg": "#ffffff"
+  },
+  "keycap": {
+    "bg": "#21262d",
+    "fg": "#e6edf3",
+    "border": "#363d47",
+    "highlight": "rgba(230, 237, 243, 0.10)",
+    "shadow": "0 2px 0 #090c10, 0 3px 8px rgba(1, 4, 9, 0.45)",
+    "modifier": {
+      "bg": "rgba(88, 166, 255, 0.16)",
+      "fg": "#58a6ff",
+      "border": "rgba(88, 166, 255, 0.40)",
+      "highlight": "rgba(88, 166, 255, 0.20)"
+    },
+    "action": {
+      "bg": "rgba(188, 140, 255, 0.16)",
+      "fg": "#bc8cff",
+      "border": "rgba(188, 140, 255, 0.36)",
+      "highlight": "rgba(188, 140, 255, 0.20)"
+    },
+    "latest": {
+      "border": "rgba(88, 166, 255, 0.72)",
+      "glow": "0 0 12px rgba(88, 166, 255, 0.24)"
+    },
+    "badge": {
+      "bg": "#58a6ff",
+      "fg": "#0d1117",
+      "border": "transparent"
+    }
+  },
+  "ui": {
+    "windowBg": "#0d1117",
+    "surface": "#161b22",
+    "surfaceHover": "#21262d",
+    "border": "#30363d",
+    "separator": "rgba(240, 246, 252, 0.10)",
+    "accent": "#58a6ff",
+    "accentFg": "#0d1117",
+    "controlBg": "#21262d",
+    "controlBgHover": "#30363d",
+    "controlBorder": "#363d47",
+    "switchOffBg": "#30363d",
+    "switchThumb": "#e6edf3",
+    "success": "#3fb950",
+    "warning": "#d29922"
+  }
+}

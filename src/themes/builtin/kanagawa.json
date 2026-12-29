@@ -1,0 +1,75 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "kanagawa",
+  "name": "Kanagawa",
+  "author": "rebelot",
+  "description": "Sumi ink dark theme inspired by Hokusai's Great Wave off Kanagawa.",
+  "appearance": "dark",
+  "family": "Kanagawa",
+  "tags": ["japanese", "warm", "coding"],
+  "palette": {
+    "bg": "#1f1f28",
+    "surface": "#2a2a37",
+    "fg": "#dcd7ba",
+    "fgMuted": "#9c9a8d",
+    "accent": "#7e9cd8",
+    "accentSecondary": "#d27e99",
+    "border": "rgba(220, 215, 186, 0.15)",
+    "danger": "#e46876"
+  },
+  "hud": {
+    "surfaceMode": "translucent",
+    "bg": "rgba(31, 31, 40, 0.91)",
+    "bgFallback": "#1f1f28",
+    "border": "rgba(126, 156, 216, 0.25)",
+    "highlight": "rgba(220, 215, 186, 0.08)",
+    "shadow": "0 14px 34px rgba(14, 14, 20, 0.54)",
+    "blur": "18px",
+    "dangerBg": "#e46876",
+    "dangerFg": "#16161d"
+  },
+  "keycap": {
+    "bg": "#2a2a37",
+    "fg": "#dcd7ba",
+    "border": "rgba(220, 215, 186, 0.15)",
+    "highlight": "rgba(220, 215, 186, 0.09)",
+    "shadow": "0 2px 0 #16161d, 0 3px 8px rgba(14, 14, 20, 0.42)",
+    "modifier": {
+      "bg": "rgba(126, 156, 216, 0.19)",
+      "fg": "#7e9cd8",
+      "border": "rgba(126, 156, 216, 0.42)",
+      "highlight": "rgba(126, 156, 216, 0.22)"
+    },
+    "action": {
+      "bg": "rgba(210, 126, 153, 0.18)",
+      "fg": "#d27e99",
+      "border": "rgba(210, 126, 153, 0.38)",
+      "highlight": "rgba(210, 126, 153, 0.20)"
+    },
+    "latest": {
+      "border": "rgba(230, 195, 132, 0.68)",
+      "glow": "0 0 12px rgba(230, 195, 132, 0.22)"
+    },
+    "badge": {
+      "bg": "#e6c384",
+      "fg": "#16161d",
+      "border": "transparent"
+    }
+  },
+  "ui": {
+    "windowBg": "#1f1f28",
+    "surface": "#252531",
+    "surfaceHover": "#363646",
+    "border": "rgba(220, 215, 186, 0.11)",
+    "separator": "rgba(220, 215, 186, 0.08)",
+    "accent": "#7e9cd8",
+    "accentFg": "#16161d",
+    "controlBg": "#2a2a37",
+    "controlBgHover": "#363646",
+    "switchOffBg": "#434357",
+    "switchThumb": "#dcd7ba",
+    "success": "#98bb6c",
+    "warning": "#e6c384"
+  }
+}

@@ -1,0 +1,93 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "glass-dark",
+  "name": "Liquid Glass Dark",
+  "author": "Keytastrophe",
+  "description": "Native macOS Liquid Glass dark material with crisp frosted keycaps.",
+  "appearance": "dark",
+  "family": "Liquid Glass",
+  "pairId": "glass-light",
+  "tags": ["glass", "native", "default"],
+  "palette": {
+    "bg": "#1e1e20",
+    "surface": "rgba(255, 255, 255, 0.14)",
+    "fg": "rgba(255, 255, 255, 0.92)",
+    "fgMuted": "rgba(255, 255, 255, 0.56)",
+    "accent": "#0a84ff",
+    "accentSecondary": "#64d2ff",
+    "border": "rgba(255, 255, 255, 0.12)",
+    "danger": "#ff453a"
+  },
+  "hud": {
+    "surfaceMode": "native-glass",
+    "bg": "transparent",
+    "bgFallback": "rgba(30, 30, 32, 0.94)",
+    "border": "rgba(255, 255, 255, 0.12)",
+    "highlight": "rgba(255, 255, 255, 0.16)",
+    "shadow": "0 12px 32px rgba(0, 0, 0, 0.42)",
+    "blur": "20px",
+    "radius": "25px",
+    "messageFg": "rgba(255, 255, 255, 0.58)",
+    "controlBg": "rgba(255, 255, 255, 0.14)",
+    "controlFg": "rgba(255, 255, 255, 0.68)",
+    "controlBorder": "rgba(255, 255, 255, 0.12)",
+    "dangerBg": "#ff453a",
+    "dangerFg": "#ffffff",
+    "ageFadeStep": 0.11,
+    "ageMinOpacity": 0.36
+  },
+  "keycap": {
+    "bg": "rgba(255, 255, 255, 0.14)",
+    "fg": "rgba(255, 255, 255, 0.92)",
+    "border": "rgba(255, 255, 255, 0.10)",
+    "highlight": "rgba(255, 255, 255, 0.22)",
+    "shadow": "0 1px 1px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.2)",
+    "radius": "11px",
+    "modifier": {
+      "bg": "rgba(10, 132, 255, 0.24)",
+      "fg": "#7cc4ff",
+      "border": "rgba(100, 210, 255, 0.28)",
+      "highlight": "rgba(124, 196, 255, 0.28)",
+      "shadow": "0 1px 1px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.2)"
+    },
+    "action": {
+      "bg": "rgba(255, 255, 255, 0.19)",
+      "fg": "rgba(255, 255, 255, 0.96)",
+      "border": "rgba(255, 255, 255, 0.16)",
+      "highlight": "rgba(255, 255, 255, 0.26)",
+      "shadow": "0 1px 1px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.2)"
+    },
+    "latest": {
+      "border": "rgba(255, 255, 255, 0.32)",
+      "glow": "0 0 10px rgba(255, 255, 255, 0.12)"
+    },
+    "badge": {
+      "bg": "#0a84ff",
+      "fg": "#ffffff",
+      "border": "rgba(255, 255, 255, 0.2)"
+    }
+  },
+  "ui": {
+    "windowBg": "#1e1e1e",
+    "surface": "rgba(255, 255, 255, 0.05)",
+    "surfaceHover": "rgba(255, 255, 255, 0.09)",
+    "border": "rgba(255, 255, 255, 0.08)",
+    "separator": "rgba(255, 255, 255, 0.10)",
+    "fg": "rgba(255, 255, 255, 0.92)",
+    "fgMuted": "rgba(255, 255, 255, 0.56)",
+    "accent": "#0a84ff",
+    "accentFg": "#ffffff",
+    "controlBg": "rgba(255, 255, 255, 0.09)",
+    "controlBgHover": "rgba(255, 255, 255, 0.15)",
+    "controlFg": "rgba(255, 255, 255, 0.92)",
+    "controlBorder": "rgba(255, 255, 255, 0.14)",
+    "switchOffBg": "rgba(255, 255, 255, 0.18)",
+    "switchThumb": "#ffffff",
+    "danger": "#ff453a",
+    "dangerFg": "#ffffff",
+    "success": "#30d158",
+    "warning": "#ffd60a",
+    "focusRing": "#0a84ff"
+  }
+}

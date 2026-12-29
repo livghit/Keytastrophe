@@ -1,0 +1,76 @@
+{
+  "$schema": "../theme.schema.json",
+  "schemaVersion": 1,
+  "id": "rose-pine-dawn",
+  "name": "Rosé Pine Dawn",
+  "author": "Rosé Pine",
+  "description": "Soft morning rosewood light palette with muted terracotta and pine accents.",
+  "appearance": "light",
+  "family": "Rosé Pine",
+  "pairId": "rose-pine",
+  "tags": ["cozy", "pastel", "aesthetic"],
+  "palette": {
+    "bg": "#faf4ed",
+    "surface": "#fffaf3",
+    "fg": "#575279",
+    "fgMuted": "#797593",
+    "accent": "#d7827e",
+    "accentSecondary": "#286983",
+    "border": "rgba(87, 82, 121, 0.15)",
+    "danger": "#b4637a"
+  },
+  "hud": {
+    "surfaceMode": "translucent",
+    "bg": "rgba(250, 244, 237, 0.92)",
+    "bgFallback": "#faf4ed",
+    "border": "rgba(215, 130, 126, 0.28)",
+    "highlight": "rgba(255, 255, 255, 0.86)",
+    "shadow": "0 10px 28px rgba(87, 82, 121, 0.14)",
+    "blur": "18px",
+    "dangerBg": "#b4637a",
+    "dangerFg": "#fffaf3"
+  },
+  "keycap": {
+    "bg": "#fffaf3",
+    "fg": "#575279",
+    "border": "rgba(87, 82, 121, 0.15)",
+    "highlight": "rgba(255, 255, 255, 0.95)",
+    "shadow": "0 2px 0 #dfdad9, 0 3px 6px rgba(87, 82, 121, 0.10)",
+    "modifier": {
+      "bg": "rgba(215, 130, 126, 0.15)",
+      "fg": "#b85c58",
+      "border": "rgba(215, 130, 126, 0.36)",
+      "highlight": "rgba(255, 250, 243, 0.85)"
+    },
+    "action": {
+      "bg": "rgba(40, 105, 131, 0.12)",
+      "fg": "#286983",
+      "border": "rgba(40, 105, 131, 0.32)",
+      "highlight": "rgba(255, 250, 243, 0.85)"
+    },
+    "latest": {
+      "border": "rgba(144, 122, 169, 0.58)",
+      "glow": "0 0 10px rgba(144, 122, 169, 0.18)"
+    },
+    "badge": {
+      "bg": "#907aa9",
+      "fg": "#fffaf3",
+      "border": "transparent"
+    }
+  },
+  "ui": {
+    "windowBg": "#faf4ed",
+    "surface": "#f2e9e1",
+    "surfaceHover": "#ebe0d6",
+    "border": "rgba(87, 82, 121, 0.12)",
+    "separator": "rgba(87, 82, 121, 0.10)",
+    "accent": "#907aa9",
+    "accentFg": "#fffaf3",
+    "controlBg": "#fffaf3",
+    "controlBgHover": "#f4ede8",
+    "switchOffBg": "#cecacd",
+    "switchThumb": "#ffffff",
+    "success": "#56949f",
+    "warning": "#ea9d34"
+  }
+}
