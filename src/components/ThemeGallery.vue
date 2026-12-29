@@ -254,7 +254,7 @@ function onExport(entry: ThemeEntry) {
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
     statusNotice.value = {
       kind: "success",
       text: `Exported ${entry.definition.id}.json`,
@@ -360,6 +360,7 @@ function onDragEnter(event: DragEvent) {
   if (!event.dataTransfer?.types.includes("Files")) {
     return;
   }
+  event.preventDefault();
   dragDepth.value += 1;
 }
 

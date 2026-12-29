@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import {
   formatKey,
   isModifierRawKey,
-  toKeycap,
   type KeyLabelStyle,
   type Platform,
 } from "./keycaps";
@@ -392,21 +391,6 @@ describe("formatKey — function keys F1–F20, system keys, aliases, and charac
       category: "char",
       ariaLabel: "MediaPlay",
       isModifier: false,
-    });
-  });
-
-  it("preserves backwards-compatible toKeycap adapter", () => {
-    assert.deepEqual(toKeycap("Command", { platform: "macos", labelStyle: "auto" }), {
-      text: "⌘",
-      name: "Command",
-      kind: "glyph",
-      wide: false,
-    });
-    assert.deepEqual(toKeycap("Space", { platform: "windows", labelStyle: "auto" }), {
-      text: "Space",
-      name: "Space",
-      kind: "word",
-      wide: true,
     });
   });
 });

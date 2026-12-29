@@ -197,7 +197,7 @@ Optimized release bundles (compiled with LTO and symbol stripping) are written t
 
 ### macOS permissions
 
-macOS blocks global keystroke capture until you grant access. If the HUD opens without showing keystrokes — or displays a permission error — open **Settings → General & Capture → Permissions** to inspect live status, prompt for access, and jump straight to the right pane, or grant them manually:
+macOS blocks global keystroke capture until you grant access. If the HUD opens without showing keystrokes — or displays a permission error — open **Settings → General & Capture → macOS Permissions** to inspect live status, prompt for access, and jump straight to the right pane, or grant them manually:
 
 1. Open **System Settings → Privacy & Security**.
 2. Enable Keytastrophe under **Input Monitoring** and **Accessibility**.

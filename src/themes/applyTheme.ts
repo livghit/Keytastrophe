@@ -189,6 +189,7 @@ export function applyThemeToDocument(
     void invoke<void>("set_hud_surface_mode", {
       surfaceMode: resolved.hud.surfaceMode,
       ...(radius !== undefined ? { radius } : {}),
+      appearance: resolved.appearance,
     }).catch(() => {
       // Safe no-op outside Tauri or before backend command availability.
     });

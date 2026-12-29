@@ -228,7 +228,10 @@ const MAX_CSS_VALUE_LENGTH = 512;
 const UNSAFE_CSS_PATTERN =
   /[\u0000-\u001f\u007f;{}]|<\/|url\s*\(|expression\s*\(|@import|javascript\s*:/i;
 
-const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+// Metadata strings allow normal punctuation (such as `;`, `{`, `}`) while still
+// blocking ASCII control characters (0x00..0x1F, 0x7F) and `</`, matching Rust's
+// `validate_metadata_string`.
+const UNSAFE_METADATA_PATTERN = /[\u0000-\u001f\u007f]|<\//;
 
 const PALETTE_KEYS: readonly (keyof ThemePalette)[] = [
   "bg",
@@ -316,11 +319,10 @@ function readOptionalText(
     typeof raw !== "string" ||
     raw.trim().length === 0 ||
     raw.trim().length > maxLength ||
-    CONTROL_CHAR_PATTERN.test(raw) ||
-    UNSAFE_CSS_PATTERN.test(raw)
+    UNSAFE_METADATA_PATTERN.test(raw)
   ) {
     errors.push(
-      `${path} must be a safe string (1..=${maxLength} chars, no control chars or unsafe tokens)`,
+      `${path} must be a safe string (1..=${maxLength} chars, no control chars or "</")`,
     );
     return undefined;
   }
@@ -382,8 +384,7 @@ export function validateTheme(input: unknown): ThemeValidationResult {
     typeof input.name !== "string" ||
     input.name.trim().length === 0 ||
     input.name.trim().length > 64 ||
-    CONTROL_CHAR_PATTERN.test(input.name) ||
-    UNSAFE_CSS_PATTERN.test(input.name)
+    UNSAFE_METADATA_PATTERN.test(input.name)
   ) {
     errors.push("name must be a safe string between 1 and 64 characters");
   } else {
@@ -406,7 +407,7 @@ export function validateTheme(input: unknown): ThemeValidationResult {
       typeof input.$schema !== "string" ||
       input.$schema.trim().length === 0 ||
       input.$schema.length > 256 ||
-      UNSAFE_CSS_PATTERN.test(input.$schema)
+      UNSAFE_METADATA_PATTERN.test(input.$schema)
     ) {
       errors.push("$schema must be a safe string (<= 256 chars)");
     } else {
@@ -445,7 +446,7 @@ export function validateTheme(input: unknown): ThemeValidationResult {
           typeof tag !== "string" ||
           tag.trim().length === 0 ||
           tag.trim().length > 24 ||
-          UNSAFE_CSS_PATTERN.test(tag)
+          UNSAFE_METADATA_PATTERN.test(tag)
         ) {
           errors.push(`tags[${i}] must be a safe non-empty string (<= 24 chars)`);
         } else {
@@ -1045,6 +1046,7 @@ export function createMinimalThemeTemplate(
       };
 
   return {
+    ...(overrides.$schema ? { $schema: overrides.$schema } : {}),
     schemaVersion: 1,
     id: overrides.id ?? "my-custom-theme",
     name: overrides.name ?? "My Custom Theme",

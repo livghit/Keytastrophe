@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import {
   AUTO_HIDE_OPTIONS,
@@ -21,6 +20,7 @@ import { useTheme } from "./composables/useTheme";
 import {
   DEFAULT_DARK_THEME_ID,
   DEFAULT_LIGHT_THEME_ID,
+  isBuiltinThemeId,
 } from "./themes/registry";
 import type {
   ThemeAppearance,
@@ -58,14 +58,13 @@ const LABEL_STYLE_SEGMENTS: readonly SegmentedOption<KeyLabelStyle>[] = [
 const POSITION_GRID: readonly {
   value: HudPositionPreset;
   label: string;
-  short: string;
 }[] = [
-  { value: "top-left", label: "Top Left", short: "TL" },
-  { value: "top-center", label: "Top Center", short: "TC" },
-  { value: "top-right", label: "Top Right", short: "TR" },
-  { value: "bottom-left", label: "Bottom Left", short: "BL" },
-  { value: "bottom-center", label: "Bottom Center", short: "BC" },
-  { value: "bottom-right", label: "Bottom Right", short: "BR" },
+  { value: "top-left", label: "Top Left" },
+  { value: "top-center", label: "Top Center" },
+  { value: "top-right", label: "Top Right" },
+  { value: "bottom-left", label: "Bottom Left" },
+  { value: "bottom-center", label: "Bottom Center" },
+  { value: "bottom-right", label: "Bottom Right" },
 ];
 
 const {
@@ -92,6 +91,7 @@ const {
 
 const activeTab = ref<SettingsTab>("themes");
 const tabButtonRefs = ref<HTMLButtonElement[]>([]);
+const positionButtonRefs = ref<HTMLButtonElement[]>([]);
 const actionError = ref<string | null>(null);
 const dismissSettingsError = ref(false);
 const pendingKeys = ref<Set<string>>(new Set());
@@ -288,8 +288,50 @@ function onTabKeydown(event: KeyboardEvent, index: number) {
   }
 }
 
+function setPositionButtonRef(el: unknown, index: number) {
+  if (el instanceof HTMLButtonElement) {
+    positionButtonRefs.value[index] = el;
+  }
+}
+
+function onPositionKeydown(event: KeyboardEvent, index: number) {
+  if (controlsDisabled.value || isPending("hudPosition")) {
+    return;
+  }
+
+  const total = POSITION_GRID.length;
+  const cols = 3;
+  let nextIndex = index;
+
+  if (event.key === "ArrowRight") {
+    nextIndex = (index + 1) % total;
+  } else if (event.key === "ArrowLeft") {
+    nextIndex = (index - 1 + total) % total;
+  } else if (event.key === "ArrowDown") {
+    nextIndex = (index + cols) % total;
+  } else if (event.key === "ArrowUp") {
+    nextIndex = (index - cols + total) % total;
+  } else if (event.key === "Home") {
+    nextIndex = 0;
+  } else if (event.key === "End") {
+    nextIndex = total - 1;
+  } else {
+    return;
+  }
+
+  event.preventDefault();
+  const nextPreset = POSITION_GRID[nextIndex];
+  if (!nextPreset) {
+    return;
+  }
+  positionButtonRefs.value[nextIndex]?.focus();
+  if (nextPreset.value !== currentSettings.value.hudPosition) {
+    onSelectPosition(nextPreset.value);
+  }
+}
+
 function onDeletedTheme(deletedId: string) {
-  if (!settings.value) {
+  if (!settings.value || isBuiltinThemeId(deletedId)) {
     return;
   }
   const patch: SettingsPatch = {};
@@ -587,15 +629,6 @@ function onWindowFocus() {
 
 onMounted(async () => {
   window.addEventListener("focus", onWindowFocus);
-
-  // Reveal & focus the resizable window sized by Rust (680x620 centered).
-  try {
-    const appWindow = getCurrentWindow();
-    await appWindow.show();
-    await appWindow.setFocus();
-  } catch (cause) {
-    console.error("Could not focus settings window:", cause);
-  }
 
   // Load Launch at Login status independently so failures don't block Settings.
   try {
@@ -906,8 +939,9 @@ onBeforeUnmount(() => {
             >
               <div class="monitor-grid">
                 <button
-                  v-for="pos in POSITION_GRID"
+                  v-for="(pos, index) in POSITION_GRID"
                   :key="pos.value"
+                  :ref="(el) => setPositionButtonRef(el, index)"
                   type="button"
                   role="radio"
                   class="anchor-cell"
@@ -918,8 +952,10 @@ onBeforeUnmount(() => {
                   :aria-checked="currentSettings.hudPosition === pos.value"
                   :aria-label="pos.label"
                   :title="pos.label"
+                  :tabindex="currentSettings.hudPosition === pos.value ? 0 : -1"
                   :disabled="controlsDisabled || isPending('hudPosition')"
                   @click="onSelectPosition(pos.value)"
+                  @keydown="onPositionKeydown($event, index)"
                 >
                   <span class="anchor-pill" aria-hidden="true" />
                   <span class="anchor-cell-label">{{ pos.label }}</span>

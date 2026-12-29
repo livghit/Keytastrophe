@@ -19,14 +19,6 @@ export interface FormattedKeycap {
   isModifier: boolean;
 }
 
-/** Legacy shape retained for backwards compatibility with pre-v1 consumers. */
-export interface Keycap {
-  text: string;
-  name: string;
-  kind: "glyph" | "word";
-  wide: boolean;
-}
-
 interface LabelSpec {
   label: string;
   kind: KeycapKind;
@@ -359,17 +351,5 @@ export function formatKey(
     category: "char",
     ariaLabel: canonical,
     isModifier: false,
-  };
-}
-
-/** Backwards-compatible adapter for legacy callers expecting `toKeycap`. */
-export function toKeycap(raw: string, options?: FormatKeyOptions): Keycap {
-  const formatted = formatKey(raw, options);
-  const canonical = normalizeRawKey(raw);
-  return {
-    text: formatted.label,
-    name: formatted.ariaLabel,
-    kind: formatted.kind === "symbol" ? "glyph" : "word",
-    wide: canonical === "Space" && formatted.kind === "word",
   };
 }

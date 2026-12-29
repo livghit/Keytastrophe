@@ -5,6 +5,12 @@ import type {
   KeyLabelStyle,
   PlatformName,
 } from "../composables/useSettings";
+import {
+  formatKey,
+  isModifierRawKey,
+  type KeycapCategory,
+  type KeycapKind,
+} from "../keycaps";
 import { themeToCssVars } from "../themes/applyTheme";
 import type { ResolvedTheme } from "../themes/schema";
 
@@ -32,12 +38,9 @@ const props = withDefaults(defineProps<Props>(), {
   staleNotice: null,
 });
 
-type KeyCategory = "modifier" | "char" | "action" | "function";
-
 interface SampleKey {
   id: string;
   canonical: string;
-  category: KeyCategory;
   repeat?: number;
 }
 
@@ -50,28 +53,28 @@ const SAMPLE_COMBOS: readonly SampleCombo[] = [
   {
     name: "Command Palette",
     keys: [
-      { id: "cmd", canonical: "Command", category: "modifier" },
-      { id: "shift", canonical: "Shift", category: "modifier" },
-      { id: "k", canonical: "K", category: "char" },
-      { id: "ret", canonical: "Return", category: "action" },
-      { id: "del", canonical: "Delete", category: "action", repeat: 3 },
+      { id: "cmd", canonical: "Command" },
+      { id: "shift", canonical: "Shift" },
+      { id: "k", canonical: "K" },
+      { id: "ret", canonical: "Return" },
+      { id: "del", canonical: "Delete", repeat: 3 },
     ],
   },
   {
     name: "Terminal Interrupt",
     keys: [
-      { id: "ctrl", canonical: "Control", category: "modifier" },
-      { id: "c", canonical: "C", category: "char" },
-      { id: "del2", canonical: "Delete", category: "action", repeat: 3 },
+      { id: "ctrl", canonical: "Control" },
+      { id: "c", canonical: "C" },
+      { id: "del2", canonical: "Delete", repeat: 3 },
     ],
   },
   {
     name: "Window Switch",
     keys: [
-      { id: "opt", canonical: "Option", category: "modifier" },
-      { id: "tab", canonical: "Tab", category: "action" },
-      { id: "f12", canonical: "F12", category: "function" },
-      { id: "esc", canonical: "Escape", category: "action" },
+      { id: "opt", canonical: "Option" },
+      { id: "tab", canonical: "Tab" },
+      { id: "f12", canonical: "F12" },
+      { id: "esc", canonical: "Escape" },
     ],
   },
 ];
@@ -95,60 +98,11 @@ const resolvedPlatform = computed<PlatformName>(() => {
   return "macos";
 });
 
-function formatSampleKey(
-  canonical: string,
-  style: KeyLabelStyle,
-  platform: PlatformName,
-): { text: string; kind: "symbol" | "word" } {
-  const useSymbols =
-    style === "symbols" || (style === "auto" && platform === "macos");
-
-  switch (canonical) {
-    case "Command":
-      if (useSymbols) return { text: "⌘", kind: "symbol" };
-      if (platform === "windows") return { text: "Win", kind: "word" };
-      if (platform === "linux") return { text: "Super", kind: "word" };
-      return { text: "Cmd", kind: "word" };
-    case "Shift":
-      return useSymbols
-        ? { text: "⇧", kind: "symbol" }
-        : { text: "Shift", kind: "word" };
-    case "Control":
-      return useSymbols
-        ? { text: "⌃", kind: "symbol" }
-        : { text: "Ctrl", kind: "word" };
-    case "Option":
-      if (useSymbols) return { text: "⌥", kind: "symbol" };
-      return { text: platform === "macos" ? "Opt" : "Alt", kind: "word" };
-    case "Return":
-      return useSymbols
-        ? { text: "↩", kind: "symbol" }
-        : { text: "Enter", kind: "word" };
-    case "Delete":
-      return useSymbols
-        ? { text: "⌫", kind: "symbol" }
-        : { text: "Bksp", kind: "word" };
-    case "Tab":
-      return useSymbols
-        ? { text: "⇥", kind: "symbol" }
-        : { text: "Tab", kind: "word" };
-    case "Escape":
-      return useSymbols
-        ? { text: "⎋", kind: "symbol" }
-        : { text: "Esc", kind: "word" };
-    default:
-      return {
-        text: canonical,
-        kind: [...canonical].length === 1 ? "symbol" : "word",
-      };
-  }
-}
-
 interface RenderedKeycap {
   uid: string;
   text: string;
-  kind: "symbol" | "word";
-  category: KeyCategory;
+  kind: KeycapKind;
+  category: KeycapCategory;
   count: number;
   age: number;
   isLatest: boolean;
@@ -159,9 +113,9 @@ const activeCombo = computed(() => SAMPLE_COMBOS[comboIndex.value] ?? SAMPLE_COM
 const renderedKeys = computed<RenderedKeycap[]>(() => {
   const filtered = props.showModifiers
     ? activeCombo.value.keys
-    : activeCombo.value.keys.filter((k) => k.category !== "modifier");
+    : activeCombo.value.keys.filter((k) => !isModifierRawKey(k.canonical));
 
-  const expanded: { uid: string; canonical: string; category: KeyCategory; count: number }[] = [];
+  const expanded: { uid: string; canonical: string; count: number }[] = [];
 
   for (const item of filtered) {
     const repeat = item.repeat ?? 1;
@@ -170,7 +124,6 @@ const renderedKeys = computed<RenderedKeycap[]>(() => {
         expanded.push({
           uid: `${comboIndex.value}-${item.id}-${i}`,
           canonical: item.canonical,
-          category: item.category,
           count: 1,
         });
       }
@@ -178,7 +131,6 @@ const renderedKeys = computed<RenderedKeycap[]>(() => {
       expanded.push({
         uid: `${comboIndex.value}-${item.id}`,
         canonical: item.canonical,
-        category: item.category,
         count: repeat,
       });
     }
@@ -189,17 +141,16 @@ const renderedKeys = computed<RenderedKeycap[]>(() => {
   const total = visible.length;
 
   return visible.map((item, idx) => {
-    const formatted = formatSampleKey(
-      item.canonical,
-      props.keyLabelStyle,
-      resolvedPlatform.value,
-    );
+    const formatted = formatKey(item.canonical, {
+      platform: resolvedPlatform.value,
+      labelStyle: props.keyLabelStyle,
+    });
     const age = total - 1 - idx;
     return {
       uid: item.uid,
-      text: formatted.text,
+      text: formatted.label,
       kind: formatted.kind,
-      category: item.category,
+      category: formatted.category,
       count: item.count,
       age,
       isLatest: age === 0,
@@ -296,7 +247,9 @@ const clampedOpacity = computed(() =>
               `preview-keycap--${cap.kind}`,
               {
                 'preview-keycap--modifier': cap.category === 'modifier',
-                'preview-keycap--action': cap.category === 'action',
+                'preview-keycap--action':
+                  cap.category === 'action' || cap.category === 'function',
+                'preview-keycap--function': cap.category === 'function',
                 'preview-keycap--latest': cap.isLatest,
               },
             ]"
@@ -651,6 +604,10 @@ const clampedOpacity = computed(() =>
     inset 0 0 0 0.75px var(--st-key-act-border),
     inset 0 1px 0 var(--st-key-act-highlight),
     var(--st-key-act-shadow);
+}
+
+.preview-keycap--function {
+  font-variant-numeric: tabular-nums;
 }
 
 .preview-keycap--latest {

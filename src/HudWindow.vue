@@ -200,7 +200,7 @@ function startDrag(event: PointerEvent): void {
 }
 
 function hide(): void {
-  settingsCommands.setWindowVisible(false).catch((cause) => {
+  settingsCommands.updateSettings({ windowVisible: false }).catch((cause) => {
     console.error("Could not hide the window:", cause);
   });
 }

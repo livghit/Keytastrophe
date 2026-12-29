@@ -98,7 +98,18 @@ const saveMode = ref<"save" | "apply" | null>(null);
 const saveErrors = ref<string[]>([]);
 const copiedFeedback = ref(false);
 const modalPanelRef = ref<HTMLElement | null>(null);
+const isEditMode = computed(() => props.mode === "edit");
 let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+let previouslyFocusedElement: HTMLElement | null = null;
+
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]:not([tabindex='-1'])",
+].join(", ");
 
 function deepClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -167,12 +178,27 @@ function initEditor() {
 
 watch(
   () => [props.open, props.initialTheme, props.mode] as const,
-  ([isOpen]) => {
+  ([isOpen], prev) => {
+    const wasOpen = prev?.[0] ?? false;
     if (isOpen) {
+      if (!wasOpen && typeof document !== "undefined") {
+        previouslyFocusedElement =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+      }
       initEditor();
       void nextTick(() => {
         modalPanelRef.value?.focus();
       });
+    } else if (wasOpen) {
+      const target = previouslyFocusedElement;
+      previouslyFocusedElement = null;
+      if (target && target.isConnected) {
+        void nextTick(() => {
+          target.focus();
+        });
+      }
     }
   },
   { immediate: true },
@@ -198,6 +224,18 @@ const jsonEvaluation = computed<{
   const result = validateTheme(parsed);
   if (!result.ok) {
     return { ok: false, errors: result.errors };
+  }
+  if (
+    isEditMode.value &&
+    props.initialTheme &&
+    result.theme.id !== props.initialTheme.id
+  ) {
+    return {
+      ok: false,
+      errors: [
+        `Theme ID cannot be changed while editing ("${props.initialTheme.id}"). Use Duplicate to save under a new ID.`,
+      ],
+    };
   }
   return { ok: true, theme: result.theme, errors: [] };
 });
@@ -260,6 +298,9 @@ function onNameInput(event: Event) {
 }
 
 function onIdInput(event: Event) {
+  if (isEditMode.value) {
+    return;
+  }
   idManuallyEdited.value = true;
   draft.value.id = (event.target as HTMLInputElement).value.trim();
   syncJsonFromDraft();
@@ -308,7 +349,14 @@ function onRawJsonInput(event: Event) {
   try {
     const parsed = JSON.parse(rawJson.value);
     const result = validateTheme(parsed);
-    if (result.ok) {
+    if (
+      result.ok &&
+      !(
+        isEditMode.value &&
+        props.initialTheme &&
+        result.theme.id !== props.initialTheme.id
+      )
+    ) {
       draft.value = deepClone(result.theme);
     }
   } catch {
@@ -324,10 +372,14 @@ function onFormatJson() {
 }
 
 function onResetMinimalTemplate() {
+  const preservedId =
+    isEditMode.value && props.initialTheme
+      ? props.initialTheme.id
+      : draft.value.id && THEME_ID_PATTERN.test(draft.value.id)
+        ? draft.value.id
+        : makeUniqueSlug("my-custom-theme");
   const next = createMinimalThemeTemplate({
-    id: draft.value.id && THEME_ID_PATTERN.test(draft.value.id)
-      ? draft.value.id
-      : makeUniqueSlug("my-custom-theme"),
+    id: preservedId,
     name: draft.value.name.trim() || "My Custom Theme",
     appearance: draft.value.appearance,
     hud: { surfaceMode: surfaceMode.value },
@@ -367,7 +419,7 @@ function onExportJson() {
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 /**
@@ -436,10 +488,52 @@ const modalTitle = computed(() => {
   return "New Custom Theme";
 });
 
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+  ).filter(
+    (el) =>
+      el.tabIndex >= 0 &&
+      !el.hasAttribute("disabled") &&
+      el.getClientRects().length > 0,
+  );
+}
+
 function onWindowKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape" && props.open && !isSaving.value) {
+  if (!props.open) {
+    return;
+  }
+
+  if (event.key === "Escape" && !isSaving.value) {
     event.preventDefault();
     emit("close");
+    return;
+  }
+
+  if (event.key === "Tab" && modalPanelRef.value) {
+    const focusable = getFocusableElements(modalPanelRef.value);
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (!first || !last) {
+      event.preventDefault();
+      modalPanelRef.value.focus();
+      return;
+    }
+
+    const active = document.activeElement as HTMLElement | null;
+    const insideModal = active
+      ? modalPanelRef.value.contains(active)
+      : false;
+
+    if (event.shiftKey) {
+      if (!insideModal || active === first || active === modalPanelRef.value) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (!insideModal || active === last) {
+      event.preventDefault();
+      first.focus();
+    }
   }
 }
 
@@ -450,6 +544,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onWindowKeydown);
   clearTimeout(copiedTimer);
+  previouslyFocusedElement = null;
 });
 </script>
 
@@ -549,15 +644,20 @@ onBeforeUnmount(() => {
                     id="editor-theme-id"
                     type="text"
                     class="text-input text-input--mono"
-                    :class="{ 'is-error': !idIsValid }"
+                    :class="{ 'is-error': !idIsValid, 'is-readonly': isEditMode }"
                     maxlength="48"
                     :value="draft.id"
+                    :readonly="isEditMode"
+                    :aria-readonly="isEditMode ? 'true' : undefined"
                     placeholder="midnight-cobalt"
                     spellcheck="false"
                     @input="onIdInput"
                   />
                   <span v-if="!idIsValid" class="field-error">
                     Use lowercase letters, numbers, and hyphens (e.g. my-theme).
+                  </span>
+                  <span v-else-if="isEditMode" class="field-hint">
+                    Use Duplicate to save under a new ID.
                   </span>
                   <span v-else-if="idCollisionWarning" class="field-warn">
                     {{ idCollisionWarning }}
@@ -993,6 +1093,17 @@ onBeforeUnmount(() => {
 
 .text-input.is-error {
   border-color: var(--st-ui-danger);
+}
+
+.text-input.is-readonly {
+  background: var(--st-ui-surface);
+  color: var(--st-ui-fg-muted);
+  cursor: default;
+}
+
+.field-hint {
+  font-size: 11px;
+  color: var(--st-ui-fg-muted);
 }
 
 .field-error {

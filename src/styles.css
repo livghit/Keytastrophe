@@ -72,22 +72,6 @@
   --st-ui-warning: #d97706;
   --st-ui-focus-ring: #007aff;
 
-  /* Compatibility aliases for pre-v1 components; mapped directly to `--st-*`. */
-  --label: var(--st-ui-fg);
-  --label-secondary: var(--st-ui-fg-muted);
-  --keycap-fill: var(--st-key-bg);
-  --keycap-edge: var(--st-key-border);
-  --keycap-highlight: var(--st-key-highlight);
-  --keycap-shadow: var(--st-key-shadow);
-  --danger: var(--st-ui-danger);
-  --focus-ring: var(--st-ui-focus-ring);
-  --hud-fallback: var(--st-hud-bg-fallback);
-  --hud-stroke: var(--st-hud-border);
-  --window-bg: var(--st-ui-window-bg);
-  --group-bg: var(--st-ui-surface);
-  --group-border: var(--st-ui-border);
-  --separator: var(--st-ui-separator);
-
   font-family: var(--st-font-family);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -148,11 +132,6 @@
     --st-ui-warning: #ffd60a;
     --st-ui-focus-ring: #0a84ff;
   }
-}
-
-:root[data-window="hud"] {
-  --label: var(--st-key-fg);
-  --label-secondary: var(--st-hud-message-fg);
 }
 
 * {

@@ -17,6 +17,7 @@ import {
   buildBuiltinRegistry,
   findThemeById,
   getDefaultTheme,
+  isBuiltinThemeId,
   mergeThemeCatalog,
 } from "./registry";
 import {
@@ -286,6 +287,68 @@ describe("CSS value sanitizer and validation diagnostics", () => {
     }
   });
 
+  it("allows normal punctuation in metadata strings while still blocking control chars and '</'", () => {
+    const validWithPunctuation = createMinimalThemeTemplate({
+      $schema: "https://example.com/theme.schema.json?v=1;strict=1",
+      id: "high-contrast-pro",
+      name: "Studio {Pro}; Dark",
+      author: "Jane; Doe",
+      description: "High contrast; easy on the eyes",
+      family: "Studio {Pro}",
+      tags: ["high;contrast", "{v1}"],
+    });
+
+    const okResult = validateTheme(validWithPunctuation);
+    assert.equal(
+      okResult.ok,
+      true,
+      `Expected metadata punctuation to pass: ${okResult.ok ? "" : okResult.errors.join("; ")}`,
+    );
+
+    // Metadata still rejects ASCII control chars and `</`
+    const badMetadataCases: Array<Partial<ThemeDefinition>> = [
+      { description: "Line 1\nLine 2" },
+      { description: "Sneaky </style> tag" },
+      { name: "Bad\x00Name" },
+      { author: "Author </script>" },
+      { family: "Family\tTab" },
+      { $schema: "https://example.com/</schema>" },
+      { tags: ["ok", "bad</tag>"] },
+    ];
+
+    for (const overrides of badMetadataCases) {
+      const candidate = createMinimalThemeTemplate(overrides);
+      const res = validateTheme(candidate);
+      assert.equal(
+        res.ok,
+        false,
+        `Expected unsafe metadata to fail: ${JSON.stringify(overrides)}`,
+      );
+    }
+
+    // CSS token values remain strictly protected against `;`, `url (`, and `javascript:`
+    const badCssTokenCandidates: ThemeDefinition[] = [
+      createMinimalThemeTemplate({
+        hud: { bg: "#111; position: fixed" },
+      }),
+      createMinimalThemeTemplate({
+        keycap: { bg: "url (https://evil.example/a.png)" },
+      }),
+      createMinimalThemeTemplate({
+        ui: { accent: "javascript:alert(1)" },
+      }),
+    ];
+
+    for (const candidate of badCssTokenCandidates) {
+      const res = validateTheme(candidate);
+      assert.equal(
+        res.ok,
+        false,
+        `Expected strict CSS token validation to fail for ${JSON.stringify(candidate)}`,
+      );
+    }
+  });
+
   it("reports clear field-level errors on malformed theme schemas", () => {
     const invalid = {
       schemaVersion: 2,
@@ -349,6 +412,10 @@ describe("registry helpers, JSON schema, and document applier", () => {
     assert.equal(findThemeById("dracula", merged)?.definition.name, "Dracula Remix");
     assert.equal(findThemeById("dracula", merged)?.source, "custom");
     assert.equal(findThemeById("solar-flare", merged)?.source, "custom");
+    assert.equal(isBuiltinThemeId("dracula", builtin), true);
+    assert.equal(isBuiltinThemeId("solar-flare", builtin), false);
+    assert.equal(isBuiltinThemeId(DEFAULT_DARK_THEME_ID), true);
+    assert.equal(isBuiltinThemeId(DEFAULT_LIGHT_THEME_ID), true);
     assert.equal(getDefaultTheme("dark").definition.appearance, "dark");
     assert.equal(getDefaultTheme("light").definition.appearance, "light");
   });

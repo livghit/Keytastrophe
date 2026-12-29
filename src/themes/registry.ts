@@ -128,8 +128,18 @@ const BUILTIN_BY_ID = new Map<string, ThemeEntry>(
   BUILTIN_THEMES.map((entry) => [entry.definition.id, entry]),
 );
 
-export function getBuiltinTheme(id: string): ThemeEntry | undefined {
-  return BUILTIN_BY_ID.get(id);
+export function isBuiltinThemeId(
+  id: string,
+  builtin?: readonly ThemeEntry[],
+): boolean {
+  if (builtin !== undefined) {
+    return builtin.some((entry) => entry.definition.id === id);
+  }
+  return (
+    BUILTIN_BY_ID.has(id) ||
+    id === DEFAULT_DARK_THEME_ID ||
+    id === DEFAULT_LIGHT_THEME_ID
+  );
 }
 
 export function getDefaultThemeId(appearance: ThemeAppearance): string {

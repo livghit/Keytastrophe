@@ -1,13 +1,10 @@
 import { onBeforeUnmount, onMounted, ref, type Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { HudSurfaceMode } from "../themes/schema";
 import {
   DEFAULT_DARK_THEME_ID,
   DEFAULT_LIGHT_THEME_ID,
 } from "../themes/registry";
-
-export type { HudSurfaceMode };
 
 export type HudSize = "compact" | "medium" | "large";
 
@@ -53,21 +50,6 @@ export interface Settings {
 
 export type SettingsPatch = Partial<Settings>;
 
-export interface HudSizeMetrics {
-  keycap: number;
-  gap: number;
-  padX: number;
-  hideSlot: number;
-  height: number;
-}
-
-/** Must match `hud_dimensions()` in `src-tauri/src/windows.rs`. */
-export const HUD_SIZE_METRICS: Readonly<Record<HudSize, HudSizeMetrics>> = {
-  compact: { keycap: 40, gap: 6, padX: 12, hideSlot: 32, height: 64 },
-  medium: { keycap: 48, gap: 8, padX: 14, hideSlot: 36, height: 76 },
-  large: { keycap: 58, gap: 10, padX: 16, hideSlot: 40, height: 92 },
-};
-
 export const DEFAULT_KEY_COUNT = 5;
 
 export const DEFAULT_SETTINGS: Readonly<Settings> = {
@@ -88,8 +70,6 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = {
   lightThemeId: DEFAULT_LIGHT_THEME_ID,
   darkThemeId: DEFAULT_DARK_THEME_ID,
 };
-
-export const KEY_COUNT_OPTIONS = [3, 4, 5, 6, 7, 8, 9, 10] as const;
 
 export const HUD_SIZE_OPTIONS = [
   { value: "compact", label: "Compact" },
@@ -114,12 +94,6 @@ export const AUTO_HIDE_OPTIONS = [
   { value: 10000, label: "10 seconds" },
 ] as const satisfies readonly { value: number; label: string }[];
 
-export const KEY_LABEL_STYLE_OPTIONS = [
-  { value: "auto", label: "Automatic" },
-  { value: "symbols", label: "Symbols (⌘ ⇧ ⌥)" },
-  { value: "text", label: "Text (Cmd Shift Alt)" },
-] as const satisfies readonly { value: KeyLabelStyle; label: string }[];
-
 /**
  * Commands that read or mutate settings, window state, and OS permissions.
  * Rust applies changes and broadcasts `settings-changed` to every window.
@@ -131,23 +105,10 @@ export const settingsCommands = {
   resetWindowPosition: () => invoke<Settings>("reset_window_position"),
   resetSettings: () => invoke<Settings>("reset_settings"),
   openSettingsWindow: () => invoke<void>("open_settings_window"),
-  setHudSurfaceMode: (surfaceMode: HudSurfaceMode, radius?: number) =>
-    invoke<void>("set_hud_surface_mode", {
-      surfaceMode,
-      ...(radius !== undefined ? { radius } : {}),
-    }),
   checkPermissions: () => invoke<PermissionStatus>("check_permissions"),
   requestPermissions: () => invoke<PermissionStatus>("request_permissions"),
   openPermissionSettings: (target: PermissionTarget) =>
     invoke<void>("open_permission_settings", { target }),
-
-  // Compatibility helpers delegating to `update_settings`.
-  setKeyCount: (count: number) =>
-    invoke<Settings>("update_settings", { patch: { keyCount: count } }),
-  setWindowVisible: (visible: boolean) =>
-    invoke<Settings>("update_settings", { patch: { windowVisible: visible } }),
-  setPaused: (paused: boolean) =>
-    invoke<Settings>("update_settings", { patch: { paused } }),
 };
 
 // Shared per-window reactive store so multiple composables (`useSettings` +
@@ -265,11 +226,6 @@ export function useSettingsState(): UseSettingsStateReturn {
     loading: sharedLoading,
     refresh: refreshSettings,
   };
-}
-
-/** Reactive settings error ref shared across the window. */
-export function useSettingsError(): Ref<string | null> {
-  return sharedError;
 }
 
 /**
