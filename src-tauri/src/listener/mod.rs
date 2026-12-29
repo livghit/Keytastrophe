@@ -4,7 +4,7 @@ use std::io;
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 mod rdev_backend;
 
 #[cfg(target_os = "macos")]
