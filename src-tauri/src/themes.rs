@@ -19,6 +19,33 @@ use crate::keystroke::log;
 pub(crate) const THEMES_CHANGED_EVENT: &str = "themes-changed";
 pub(crate) const MAX_THEME_FILE_BYTES: usize = 64 * 1024;
 
+pub(crate) const BUILTIN_THEME_IDS: &[&str] = &[
+    "glass-dark",
+    "glass-light",
+    "catppuccin-mocha",
+    "catppuccin-latte",
+    "tokyo-night",
+    "tokyo-night-day",
+    "dracula",
+    "nord",
+    "gruvbox-dark",
+    "gruvbox-light",
+    "one-dark",
+    "solarized-dark",
+    "solarized-light",
+    "rose-pine",
+    "rose-pine-dawn",
+    "kanagawa",
+    "monokai",
+    "github-dark",
+    "github-light",
+    "everforest-dark",
+];
+
+pub(crate) fn is_builtin_theme_id(id: &str) -> bool {
+    BUILTIN_THEME_IDS.contains(&id)
+}
+
 const MAX_THEME_ID_LEN: usize = 48;
 const MAX_THEME_NAME_CHARS: usize = 64;
 const WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(750);
@@ -78,6 +105,18 @@ pub(crate) fn is_valid_theme_id(id: &str) -> bool {
     first_ok && rest_ok
 }
 
+fn contains_keyword_followed_by(lower: &str, keyword: &str, expected: char) -> bool {
+    let mut rest = lower;
+    while let Some(idx) = rest.find(keyword) {
+        let after = &rest[idx + keyword.len()..];
+        if after.trim_start().starts_with(expected) {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
 fn validate_safe_css_value(field_path: &str, value: &str) -> Result<(), String> {
     if value.chars().any(|c| c.is_ascii_control()) {
         return Err(format!(
@@ -94,10 +133,20 @@ fn validate_safe_css_value(field_path: &str, value: &str) -> Result<(), String> 
     }
 
     let lower = value.to_ascii_lowercase();
-    for forbidden in ["url(", "expression(", "@import"] {
-        if lower.contains(forbidden) {
+    if lower.contains("@import") {
+        return Err(format!(
+            "Theme field '{field_path}' contains forbidden CSS construct '@import'."
+        ));
+    }
+
+    for (keyword, delimiter, label) in [
+        ("url", '(', "url("),
+        ("expression", '(', "expression("),
+        ("javascript", ':', "javascript:"),
+    ] {
+        if contains_keyword_followed_by(&lower, keyword, delimiter) {
             return Err(format!(
-                "Theme field '{field_path}' contains forbidden CSS construct '{forbidden}'."
+                "Theme field '{field_path}' contains forbidden CSS construct '{label}'."
             ));
         }
     }
@@ -589,7 +638,9 @@ pub(crate) fn delete_custom_theme(app: AppHandle, id: String) -> Result<(), Stri
     delete_theme_in_dir(&dir, &id)?;
     update_recorded_fingerprint(&dir);
 
-    crate::settings::handle_deleted_theme(&app, &id)?;
+    if !is_builtin_theme_id(&id) {
+        crate::settings::handle_deleted_theme(&app, &id)?;
+    }
 
     if let Err(error) = app.emit(THEMES_CHANGED_EVENT, ()) {
         log(format!("could not broadcast theme changes: {error}"));
@@ -682,7 +733,13 @@ mod tests {
             ("braces", r##""#111 } body { display:none""##),
             ("url", r##""url(https://evil.example/a.png)""##),
             ("url_mixed_case", r##""UrL(data:image/svg+xml,x)""##),
+            ("url_whitespace", r##""url (https://evil)""##),
+            ("url_after_safe_word", r##""curl url   (https://evil)""##),
             ("expression", r##""expression(alert(1))""##),
+            ("expression_whitespace", r##""expression (1+1)""##),
+            ("javascript", r##""javascript:alert(1)""##),
+            ("javascript_mixed_case", r##""JaVaScRiPt:alert(1)""##),
+            ("javascript_whitespace", r##""javascript :void(0)""##),
             ("at_import", r##""@import 'evil.css'""##),
             ("closing_tag", r##""#111</style><script>""##),
             ("control_char", r##""#111\u0007""##),
@@ -801,6 +858,58 @@ mod tests {
 
         let after_delete = list_themes_in_dir(&dir).unwrap();
         assert!(after_delete.themes.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allows_safe_css_values_containing_keyword_substrings() {
+        assert!(
+            validate_safe_css_value("typography.fontFamily", "\"Curlz MT\", sans-serif").is_ok()
+        );
+        assert!(validate_safe_css_value("palette.border", "rgba(255, 255, 255, 0.14)").is_ok());
+    }
+
+    #[test]
+    fn builtin_theme_ids_cover_all_20_builtins_and_skip_delete_fallback() {
+        assert_eq!(BUILTIN_THEME_IDS.len(), 20);
+        for &id in BUILTIN_THEME_IDS {
+            assert!(is_valid_theme_id(id), "invalid builtin theme id '{id}'");
+            assert!(is_builtin_theme_id(id));
+        }
+        assert!(!is_builtin_theme_id("midnight-oil"));
+        assert!(!is_builtin_theme_id("custom-dracula"));
+
+        // Verify parity with `src/themes/builtin/*.json` when running inside the repo.
+        let builtin_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/themes/builtin");
+        if builtin_dir.is_dir() {
+            let mut file_ids: Vec<String> = fs::read_dir(&builtin_dir)
+                .unwrap()
+                .flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                        path.file_stem().and_then(|s| s.to_str()).map(String::from)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            file_ids.sort();
+
+            let mut expected: Vec<String> =
+                BUILTIN_THEME_IDS.iter().map(|s| (*s).to_string()).collect();
+            expected.sort();
+            assert_eq!(file_ids, expected);
+        }
+
+        // Deleting a custom override file for a built-in ID deletes the override on disk,
+        // while `!is_builtin_theme_id` prevents resetting user settings back to Liquid Glass.
+        let dir = temp_themes_dir();
+        let override_json = sample_theme_json("dracula");
+        save_theme_in_dir(&dir, "dracula", &override_json).unwrap();
+        assert!(delete_theme_in_dir(&dir, "dracula").unwrap());
+        assert!(is_builtin_theme_id("dracula"));
 
         let _ = fs::remove_dir_all(&dir);
     }

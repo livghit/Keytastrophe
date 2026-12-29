@@ -422,6 +422,10 @@ fn apply_patch_to_values(
 }
 
 fn fallback_deleted_theme_in_settings(settings: &mut Settings, deleted_id: &str) -> bool {
+    if themes::is_builtin_theme_id(deleted_id) {
+        return false;
+    }
+
     let mut changed = false;
     if settings.theme_id == deleted_id {
         settings.theme_id = DEFAULT_THEME_ID.to_string();
@@ -436,6 +440,13 @@ fn fallback_deleted_theme_in_settings(settings: &mut Settings, deleted_id: &str)
         changed = true;
     }
     changed
+}
+
+fn reset_position_in_values(
+    current: &Settings,
+    _saved_position: Option<SavedPosition>,
+) -> (Settings, Option<SavedPosition>) {
+    (current.clone(), None)
 }
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -513,6 +524,7 @@ fn commit_and_broadcast(
         inner.settings = settings.clone();
         inner.saved_position = saved_position;
         state.paused.store(settings.paused, Ordering::Relaxed);
+        state.position_save_gen.fetch_add(1, Ordering::AcqRel);
     }
 
     tray::sync(app, &settings);
@@ -557,8 +569,9 @@ pub(crate) fn set_click_through(app: &AppHandle, enabled: bool) -> Result<Settin
 }
 
 pub(crate) fn reset_hud_position(app: &AppHandle) -> Result<Settings, String> {
-    let mut next = current(app);
-    next.hud_position = HudPositionPreset::BottomCenter;
+    let (current_settings, current_saved_position) = app.state::<SettingsState>().snapshot();
+    let (next, next_saved_position) =
+        reset_position_in_values(&current_settings, current_saved_position);
 
     let window = windows::hud(app).map_err(|error| error.to_string())?;
     windows::place_hud(
@@ -566,23 +579,16 @@ pub(crate) fn reset_hud_position(app: &AppHandle) -> Result<Settings, String> {
         next.key_count,
         next.hud_size,
         next.hud_position,
-        None,
+        next_saved_position,
     )
     .map_err(|error| error.to_string())?;
 
-    save_to_disk(app, &next, None)?;
-    clear_saved_position(app);
-    Ok(commit_and_broadcast(app, next, None))
+    save_to_disk(app, &next, next_saved_position)?;
+    Ok(commit_and_broadcast(app, next, next_saved_position))
 }
 
 pub(crate) fn saved_hud_position(app: &AppHandle) -> Option<SavedPosition> {
     app.state::<SettingsState>().saved_position()
-}
-
-pub(crate) fn clear_saved_position(app: &AppHandle) {
-    let state = app.state::<SettingsState>();
-    let mut inner = state.lock();
-    inner.saved_position = None;
 }
 
 /// Records a user-dragged HUD coordinate and debounces the atomic disk write.
@@ -925,6 +931,35 @@ mod tests {
             &mut settings,
             "non-matching"
         ));
+
+        // Deleting a custom override for a built-in theme ID restores the built-in
+        // instead of resetting settings back to Liquid Glass defaults.
+        let mut override_settings = Settings {
+            theme_id: "dracula".to_string(),
+            light_theme_id: "catppuccin-latte".to_string(),
+            dark_theme_id: "dracula".to_string(),
+            ..Default::default()
+        };
+        assert!(!fallback_deleted_theme_in_settings(
+            &mut override_settings,
+            "dracula"
+        ));
+        assert_eq!(override_settings.theme_id, "dracula");
+        assert_eq!(override_settings.light_theme_id, "catppuccin-latte");
+        assert_eq!(override_settings.dark_theme_id, "dracula");
+    }
+
+    #[test]
+    fn reset_window_position_preserves_anchor_preset_and_clears_saved_position() {
+        let current = Settings {
+            hud_position: HudPositionPreset::TopRight,
+            ..Default::default()
+        };
+        let dragged = Some(SavedPosition { x: 640, y: 220 });
+
+        let (next, next_saved_position) = reset_position_in_values(&current, dragged);
+        assert_eq!(next.hud_position, HudPositionPreset::TopRight);
+        assert!(next_saved_position.is_none());
     }
 
     #[test]

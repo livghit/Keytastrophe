@@ -82,12 +82,13 @@ pub fn run() {
                         keystroke::log(format!("could not hide the window: {error}"));
                     }
                 }
-                // Persist user-dragged coordinates while ignoring programmatic moves.
+                // Persist user-dragged logical coordinates while ignoring programmatic moves.
                 WindowEvent::Moved(position)
-                    if !windows::is_programmatic_move(*position)
-                        && window.is_visible().unwrap_or(false) =>
+                    if !windows::is_programmatic_move() && window.is_visible().unwrap_or(false) =>
                 {
-                    settings::save_hud_position(window.app_handle(), position.x, position.y);
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    let logical = windows::physical_to_logical_position(*position, scale);
+                    settings::save_hud_position(window.app_handle(), logical.x, logical.y);
                 }
                 _ => {}
             }

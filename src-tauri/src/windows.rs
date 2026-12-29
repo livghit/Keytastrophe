@@ -9,8 +9,8 @@ use std::{
 };
 
 use tauri::{
-    AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    AppHandle, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize,
+    Position, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 use crate::{
@@ -34,10 +34,39 @@ const SETTINGS_HEIGHT: f64 = 620.0;
 const SETTINGS_MIN_WIDTH: f64 = 580.0;
 const SETTINGS_MIN_HEIGHT: f64 = 480.0;
 
-const PROGRAMMATIC_MOVE_GRACE: Duration = Duration::from_millis(250);
+const PROGRAMMATIC_MOVE_SUPPRESSION: Duration = Duration::from_millis(400);
 
-static PROGRAMMATIC_MOVE: AtomicBool = AtomicBool::new(false);
-static LAST_PROGRAMMATIC_POS: Mutex<Option<(i32, i32, Instant)>> = Mutex::new(None);
+#[derive(Debug, Default)]
+struct SuppressionWindow {
+    until: Option<Instant>,
+}
+
+impl SuppressionWindow {
+    const fn new() -> Self {
+        Self { until: None }
+    }
+
+    fn arm(&mut self, now: Instant, duration: Duration) {
+        let deadline = now + duration;
+        self.until = Some(match self.until {
+            Some(existing) if existing > deadline => existing,
+            _ => deadline,
+        });
+    }
+
+    fn is_active(&mut self, now: Instant) -> bool {
+        match self.until {
+            Some(deadline) if now <= deadline => true,
+            Some(_) => {
+                self.until = None;
+                false
+            }
+            None => false,
+        }
+    }
+}
+
+static PROGRAMMATIC_MOVE_WINDOW: Mutex<SuppressionWindow> = Mutex::new(SuppressionWindow::new());
 static SETTINGS_CREATING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,21 +94,6 @@ impl HudSurfaceMode {
                 "Unsupported HUD surface mode '{other}'; expected native-glass, translucent, or solid."
             )),
         }
-    }
-}
-
-struct ProgrammaticMoveGuard;
-
-impl ProgrammaticMoveGuard {
-    fn enter() -> Self {
-        PROGRAMMATIC_MOVE.store(true, Ordering::Release);
-        Self
-    }
-}
-
-impl Drop for ProgrammaticMoveGuard {
-    fn drop(&mut self) {
-        PROGRAMMATIC_MOVE.store(false, Ordering::Release);
     }
 }
 
@@ -117,16 +131,59 @@ pub(crate) fn clamp_to_work_area(
     (x.clamp(area.x, max_x), y.clamp(area.y, max_y))
 }
 
+fn effective_scale(scale_factor: f64) -> f64 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    }
+}
+
+/// Converts a physical window coordinate emitted by Tauri (`WindowEvent::Moved`,
+/// `outer_position`) into logical screen coordinates using `scale_factor`.
+pub(crate) fn physical_to_logical_position(
+    position: PhysicalPosition<i32>,
+    scale_factor: f64,
+) -> SavedPosition {
+    let scale = effective_scale(scale_factor);
+    SavedPosition {
+        x: (f64::from(position.x) / scale).round() as i32,
+        y: (f64::from(position.y) / scale).round() as i32,
+    }
+}
+
+fn logical_work_area(
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    scale_factor: f64,
+) -> WorkArea {
+    let scale = effective_scale(scale_factor);
+    WorkArea {
+        x: (f64::from(position.x) / scale).round() as i32,
+        y: (f64::from(position.y) / scale).round() as i32,
+        width: (f64::from(size.width) / scale).round() as i32,
+        height: (f64::from(size.height) / scale).round() as i32,
+    }
+}
+
+pub(crate) fn find_work_area_for_position(areas: &[WorkArea], pos: SavedPosition) -> Option<usize> {
+    areas.iter().position(|area| {
+        pos.x >= area.x
+            && pos.x < area.x + area.width
+            && pos.y >= area.y
+            && pos.y < area.y + area.height
+    })
+}
+
 pub(crate) fn preset_position(
     preset: HudPositionPreset,
     width: i32,
     height: i32,
-    scale: f64,
     area: WorkArea,
 ) -> (i32, i32) {
-    let side_margin = (SIDE_MARGIN * scale).round() as i32;
-    let top_margin = (TOP_MARGIN * scale).round() as i32;
-    let bottom_margin = (BOTTOM_MARGIN * scale).round() as i32;
+    let side_margin = SIDE_MARGIN.round() as i32;
+    let top_margin = TOP_MARGIN.round() as i32;
+    let bottom_margin = BOTTOM_MARGIN.round() as i32;
 
     let center_x = area.x + (area.width - width) / 2;
     let left_x = area.x + side_margin;
@@ -148,12 +205,11 @@ pub(crate) fn preset_position(
 
 fn work_area_of(monitor: &Monitor) -> WorkArea {
     let area = monitor.work_area();
-    WorkArea {
-        x: area.position.x,
-        y: area.position.y,
-        width: area.size.width as i32,
-        height: area.size.height as i32,
-    }
+    logical_work_area(area.position, area.size, monitor.scale_factor())
+}
+
+fn full_area_of(monitor: &Monitor) -> WorkArea {
+    logical_work_area(*monitor.position(), *monitor.size(), monitor.scale_factor())
 }
 
 fn monitor_for_position(
@@ -163,15 +219,14 @@ fn monitor_for_position(
     if let Some(pos) = saved_position
         && let Ok(monitors) = window.available_monitors()
     {
-        for monitor in monitors {
-            let area = work_area_of(&monitor);
-            if pos.x >= area.x
-                && pos.x < area.x + area.width
-                && pos.y >= area.y
-                && pos.y < area.y + area.height
-            {
-                return Ok(Some(monitor));
-            }
+        let work_areas: Vec<WorkArea> = monitors.iter().map(work_area_of).collect();
+        if let Some(index) = find_work_area_for_position(&work_areas, pos) {
+            return Ok(monitors.into_iter().nth(index));
+        }
+
+        let full_areas: Vec<WorkArea> = monitors.iter().map(full_area_of).collect();
+        if let Some(index) = find_work_area_for_position(&full_areas, pos) {
+            return Ok(monitors.into_iter().nth(index));
         }
     }
 
@@ -181,35 +236,28 @@ fn monitor_for_position(
     }
 }
 
-fn set_position_programmatically(window: &WebviewWindow, x: i32, y: i32) -> tauri::Result<()> {
-    {
-        let mut last = LAST_PROGRAMMATIC_POS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *last = Some((x, y, Instant::now()));
-    }
-    window.set_position(PhysicalPosition::new(x, y))
-}
-
-/// Returns `true` if a `WindowEvent::Moved` came from our own placement/resize
-/// logic rather than the user dragging the HUD.
-pub(crate) fn is_programmatic_move(position: PhysicalPosition<i32>) -> bool {
-    if PROGRAMMATIC_MOVE.load(Ordering::Acquire) {
-        return true;
-    }
-
-    let last = LAST_PROGRAMMATIC_POS
+fn arm_programmatic_move_suppression() {
+    let mut window = PROGRAMMATIC_MOVE_WINDOW
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((tx, ty, at)) = *last
-        && at.elapsed() <= PROGRAMMATIC_MOVE_GRACE
-        && (position.x - tx).abs() <= 2
-        && (position.y - ty).abs() <= 2
-    {
-        return true;
-    }
+    window.arm(Instant::now(), PROGRAMMATIC_MOVE_SUPPRESSION);
+}
 
-    false
+fn set_position_programmatically(window: &WebviewWindow, x: i32, y: i32) -> tauri::Result<()> {
+    arm_programmatic_move_suppression();
+    window.set_position(Position::Logical(LogicalPosition::new(
+        f64::from(x),
+        f64::from(y),
+    )))
+}
+
+/// Returns `true` if a `WindowEvent::Moved` falls within our programmatic
+/// resize/reposition suppression window rather than from a user drag.
+pub(crate) fn is_programmatic_move() -> bool {
+    let mut window = PROGRAMMATIC_MOVE_WINDOW
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    window.is_active(Instant::now())
 }
 
 pub(crate) fn hud(app: &AppHandle) -> tauri::Result<WebviewWindow> {
@@ -231,8 +279,27 @@ pub(crate) fn apply_hud_click_through(app: &AppHandle, enabled: bool) -> tauri::
     window.set_ignore_cursor_events(enabled)
 }
 
-/// Sizes and places the HUD at either the saved custom coordinates (clamped to
-/// its monitor work area) or one of the 6 screen-edge anchor presets.
+fn resized_custom_position(
+    current_pos: SavedPosition,
+    current_width: i32,
+    new_width: i32,
+    new_height: i32,
+    area: Option<WorkArea>,
+) -> SavedPosition {
+    let center_x = current_pos.x + current_width / 2;
+    let raw_x = center_x - new_width / 2;
+    let raw_y = current_pos.y;
+
+    let (x, y) = match area {
+        Some(area) => clamp_to_work_area(raw_x, raw_y, new_width, new_height, area),
+        None => (raw_x, raw_y),
+    };
+    SavedPosition { x, y }
+}
+
+/// Sizes and places the HUD at either the saved custom logical coordinates
+/// (clamped to its monitor logical work area) or one of the 6 screen-edge
+/// anchor presets.
 pub(crate) fn place_hud(
     window: &WebviewWindow,
     key_count: u8,
@@ -240,7 +307,7 @@ pub(crate) fn place_hud(
     preset: HudPositionPreset,
     saved_position: Option<SavedPosition>,
 ) -> tauri::Result<()> {
-    let _guard = ProgrammaticMoveGuard::enter();
+    arm_programmatic_move_suppression();
     let (logical_width, logical_height) = hud_dimensions(key_count, hud_size);
     window.set_size(LogicalSize::new(logical_width, logical_height))?;
 
@@ -248,14 +315,13 @@ pub(crate) fn place_hud(
         return Ok(());
     };
 
-    let scale = monitor.scale_factor();
-    let phys_width = (logical_width * scale).round() as i32;
-    let phys_height = (logical_height * scale).round() as i32;
+    let width = logical_width.round() as i32;
+    let height = logical_height.round() as i32;
     let area = work_area_of(&monitor);
 
     let (x, y) = match saved_position {
-        Some(pos) => clamp_to_work_area(pos.x, pos.y, phys_width, phys_height, area),
-        None => preset_position(preset, phys_width, phys_height, scale, area),
+        Some(pos) => clamp_to_work_area(pos.x, pos.y, width, height, area),
+        None => preset_position(preset, width, height, area),
     };
 
     set_position_programmatically(window, x, y)
@@ -266,7 +332,7 @@ pub(crate) fn place_hud(
 /// When anchored to a preset (`saved_position == None`), re-anchors cleanly so
 /// corner/edge presets stay aligned to their margins. When placed at a custom
 /// dragged location, grows/shrinks around its horizontal center and clamps to
-/// the current monitor's work area.
+/// the current monitor's logical work area.
 pub(crate) fn resize_hud(
     window: &WebviewWindow,
     key_count: u8,
@@ -279,43 +345,49 @@ pub(crate) fn resize_hud(
         return Ok(None);
     }
 
-    let _guard = ProgrammaticMoveGuard::enter();
-    let position = window.outer_position()?;
+    let scale = effective_scale(window.scale_factor()?);
+    let current_pos = physical_to_logical_position(window.outer_position()?, scale);
     let outer_size = window.outer_size()?;
-    let scale = window.scale_factor()?;
+    let current_width = (f64::from(outer_size.width) / scale).round() as i32;
 
     let (logical_width, logical_height) = hud_dimensions(key_count, hud_size);
-    let phys_width = (logical_width * scale).round() as i32;
-    let phys_height = (logical_height * scale).round() as i32;
+    let new_width = logical_width.round() as i32;
+    let new_height = logical_height.round() as i32;
 
-    let center_x = position.x + outer_size.width as i32 / 2;
-    let raw_x = center_x - phys_width / 2;
-    let raw_y = position.y;
+    let area = monitor_for_position(window, Some(current_pos))?.map(|m| work_area_of(&m));
+    let next_pos = resized_custom_position(current_pos, current_width, new_width, new_height, area);
 
-    let (x, y) = match monitor_for_position(window, saved_position)? {
-        Some(monitor) => clamp_to_work_area(
-            raw_x,
-            raw_y,
-            phys_width,
-            phys_height,
-            work_area_of(&monitor),
-        ),
-        None => (raw_x, raw_y),
-    };
-
+    arm_programmatic_move_suppression();
     window.set_size(LogicalSize::new(logical_width, logical_height))?;
-    set_position_programmatically(window, x, y)?;
-    Ok(Some(SavedPosition { x, y }))
+    set_position_programmatically(window, next_pos.x, next_pos.y)?;
+    Ok(Some(next_pos))
+}
+
+fn parse_theme_appearance(appearance: Option<&str>) -> Result<Option<Theme>, String> {
+    match appearance {
+        None => Ok(None),
+        Some("light") => Ok(Some(Theme::Light)),
+        Some("dark") => Ok(Some(Theme::Dark)),
+        Some(other) => Err(format!(
+            "Unsupported theme appearance '{other}'; expected light or dark."
+        )),
+    }
 }
 
 /// Applies or clears native OS glass/vibrancy effects on the HUD window so
 /// native glass themes stay crisp while custom translucent/solid themes render
-/// without native tint bleed.
+/// without native tint bleed. When `appearance` is supplied, updates the
+/// window's native light/dark polarity so Liquid Glass matches the chosen theme.
 pub(crate) fn apply_hud_surface_mode(
     window: &WebviewWindow,
     mode: HudSurfaceMode,
     radius: Option<f64>,
+    appearance: Option<Theme>,
 ) -> tauri::Result<()> {
+    if let Some(theme) = appearance {
+        window.set_theme(Some(theme))?;
+    }
+
     match mode {
         HudSurfaceMode::NativeGlass => {
             #[cfg(target_os = "macos")]
@@ -358,10 +430,12 @@ pub(crate) fn set_hud_surface_mode(
     app: AppHandle,
     surface_mode: String,
     radius: Option<f64>,
+    appearance: Option<String>,
 ) -> Result<(), String> {
     let mode = HudSurfaceMode::parse(&surface_mode)?;
+    let theme = parse_theme_appearance(appearance.as_deref())?;
     let window = hud(&app).map_err(|error| error.to_string())?;
-    apply_hud_surface_mode(&window, mode, radius).map_err(|error| error.to_string())
+    apply_hud_surface_mode(&window, mode, radius, theme).map_err(|error| error.to_string())
 }
 
 /// Focuses the Settings window, creating it on first use without racing on
@@ -405,6 +479,9 @@ pub(crate) fn open_settings(app: &AppHandle) {
             .center()
             .visible(true)
             .focused(true)
+            .disable_drag_drop_handler()
+            .enable_clipboard_access()
+            .on_download(|_, _| true)
             .build();
 
         match result {
@@ -442,41 +519,40 @@ mod tests {
     }
 
     #[test]
-    fn all_six_position_presets_anchor_accurately() {
+    fn all_six_position_presets_anchor_accurately_in_logical_space() {
         let area = WorkArea {
             x: 100,
-            y: 50,
-            width: 1920,
-            height: 1030,
+            y: 25,
+            width: 1512,
+            height: 957,
         };
-        let scale = 2.0;
-        let width = 672;
-        let height = 152;
+        let width = 336;
+        let height = 76;
 
-        // Margins at 2x: side=48, top=64, bottom=192
+        // Logical margins: side=24, top=32, bottom=96
         assert_eq!(
-            preset_position(HudPositionPreset::BottomCenter, width, height, scale, area),
-            (100 + (1920 - 672) / 2, 50 + 1030 - 152 - 192)
+            preset_position(HudPositionPreset::BottomCenter, width, height, area),
+            (100 + (1512 - 336) / 2, 25 + 957 - 76 - 96)
         );
         assert_eq!(
-            preset_position(HudPositionPreset::BottomLeft, width, height, scale, area),
-            (100 + 48, 50 + 1030 - 152 - 192)
+            preset_position(HudPositionPreset::BottomLeft, width, height, area),
+            (100 + 24, 25 + 957 - 76 - 96)
         );
         assert_eq!(
-            preset_position(HudPositionPreset::BottomRight, width, height, scale, area),
-            (100 + 1920 - 672 - 48, 50 + 1030 - 152 - 192)
+            preset_position(HudPositionPreset::BottomRight, width, height, area),
+            (100 + 1512 - 336 - 24, 25 + 957 - 76 - 96)
         );
         assert_eq!(
-            preset_position(HudPositionPreset::TopCenter, width, height, scale, area),
-            (100 + (1920 - 672) / 2, 50 + 64)
+            preset_position(HudPositionPreset::TopCenter, width, height, area),
+            (100 + (1512 - 336) / 2, 25 + 32)
         );
         assert_eq!(
-            preset_position(HudPositionPreset::TopLeft, width, height, scale, area),
-            (100 + 48, 50 + 64)
+            preset_position(HudPositionPreset::TopLeft, width, height, area),
+            (100 + 24, 25 + 32)
         );
         assert_eq!(
-            preset_position(HudPositionPreset::TopRight, width, height, scale, area),
-            (100 + 1920 - 672 - 48, 50 + 64)
+            preset_position(HudPositionPreset::TopRight, width, height, area),
+            (100 + 1512 - 336 - 24, 25 + 32)
         );
     }
 
@@ -509,6 +585,118 @@ mod tests {
     }
 
     #[test]
+    fn mixed_dpi_multi_monitor_logical_matching_avoids_physical_overlap() {
+        // macOS mixed-DPI layout:
+        // Primary 2x Retina: logical (0, 25, 1512x957) -> physical (0, 50, 3024x1914)
+        // External 1x right: logical (1512, 0, 1920x1080) -> physical (1512, 0, 1920x1080)
+        // Notice physical X ranges overlap (0..3024 vs 1512..3432), whereas logical ranges do not.
+        let retina_primary = logical_work_area(
+            PhysicalPosition::new(0, 50),
+            PhysicalSize::new(3024, 1914),
+            2.0,
+        );
+        let external_1x = logical_work_area(
+            PhysicalPosition::new(1512, 0),
+            PhysicalSize::new(1920, 1080),
+            1.0,
+        );
+
+        assert_eq!(
+            retina_primary,
+            WorkArea {
+                x: 0,
+                y: 25,
+                width: 1512,
+                height: 957,
+            }
+        );
+        assert_eq!(
+            external_1x,
+            WorkArea {
+                x: 1512,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            }
+        );
+
+        let areas = [retina_primary, external_1x];
+
+        // A Retina drag event at physical (1000, 800) converts to logical (500, 400) -> primary.
+        let retina_pos = physical_to_logical_position(PhysicalPosition::new(1000, 800), 2.0);
+        assert_eq!(retina_pos, SavedPosition { x: 500, y: 400 });
+        assert_eq!(find_work_area_for_position(&areas, retina_pos), Some(0));
+
+        // An external 1x drag event at physical (2000, 500) converts to logical (2000, 500) -> external.
+        // Previously in physical coordinates, 2000 fell inside primary's 0..3024!
+        let external_pos = physical_to_logical_position(PhysicalPosition::new(2000, 500), 1.0);
+        assert_eq!(external_pos, SavedPosition { x: 2000, y: 500 });
+        assert_eq!(find_work_area_for_position(&areas, external_pos), Some(1));
+
+        // Clamping on the 1x external monitor preserves coordinates on that monitor.
+        assert_eq!(
+            clamp_to_work_area(external_pos.x, external_pos.y, 336, 76, external_1x),
+            (2000, 500)
+        );
+        // Right-edge overflow on the 1x external monitor clamps to the external display's right edge.
+        assert_eq!(
+            clamp_to_work_area(3300, 500, 336, 76, external_1x),
+            (1512 + 1920 - 336, 500)
+        );
+    }
+
+    #[test]
+    fn resized_custom_position_centers_and_clamps_in_logical_space() {
+        let external_1x = WorkArea {
+            x: 1512,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        // Centered growth: width 336 -> 448 shifts left by 56 logical pts.
+        let grown = resized_custom_position(
+            SavedPosition { x: 2000, y: 500 },
+            336,
+            448,
+            76,
+            Some(external_1x),
+        );
+        assert_eq!(grown, SavedPosition { x: 1944, y: 500 });
+
+        // Near the left edge of the external display, clamps to x = 1512 instead of crossing over.
+        let clamped_left = resized_custom_position(
+            SavedPosition { x: 1520, y: 500 },
+            336,
+            448,
+            76,
+            Some(external_1x),
+        );
+        assert_eq!(clamped_left, SavedPosition { x: 1512, y: 500 });
+    }
+
+    #[test]
+    fn timed_suppression_window_blocks_async_moves_until_expiry() {
+        let start = Instant::now();
+        let mut suppression = SuppressionWindow::new();
+
+        assert!(!suppression.is_active(start));
+
+        suppression.arm(start, PROGRAMMATIC_MOVE_SUPPRESSION);
+        assert!(suppression.is_active(start));
+        assert!(suppression.is_active(start + Duration::from_millis(150)));
+        assert!(suppression.is_active(start + PROGRAMMATIC_MOVE_SUPPRESSION));
+
+        // Overlapping shorter arm must not shrink an existing later deadline.
+        suppression.arm(start, Duration::from_millis(50));
+        assert!(suppression.is_active(start + Duration::from_millis(350)));
+
+        // Once the suppression window elapses, user drags are recorded again.
+        let after_expiry = start + PROGRAMMATIC_MOVE_SUPPRESSION + Duration::from_millis(1);
+        assert!(!suppression.is_active(after_expiry));
+        assert!(!suppression.is_active(after_expiry + Duration::from_secs(1)));
+    }
+
+    #[test]
     fn surface_mode_parses_contract_values() {
         assert_eq!(
             HudSurfaceMode::parse("native-glass").unwrap(),
@@ -523,5 +711,19 @@ mod tests {
             HudSurfaceMode::Solid
         );
         assert!(HudSurfaceMode::parse("acrylic").is_err());
+    }
+
+    #[test]
+    fn theme_appearance_parses_light_dark_and_none() {
+        assert_eq!(parse_theme_appearance(None).unwrap(), None);
+        assert_eq!(
+            parse_theme_appearance(Some("light")).unwrap(),
+            Some(Theme::Light)
+        );
+        assert_eq!(
+            parse_theme_appearance(Some("dark")).unwrap(),
+            Some(Theme::Dark)
+        );
+        assert!(parse_theme_appearance(Some("sepia")).is_err());
     }
 }
