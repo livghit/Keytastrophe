@@ -1,10 +1,10 @@
 mod keystroke;
 mod listener;
+mod permissions;
 mod settings;
 mod themes;
 mod tray;
 mod windows;
-// permissions module wired at integration
 
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
@@ -28,7 +28,9 @@ pub fn run() {
             themes::save_custom_theme,
             themes::delete_custom_theme,
             themes::open_themes_folder,
-            // permissions commands wired at integration
+            permissions::check_permissions,
+            permissions::request_permissions,
+            permissions::open_permission_settings,
         ])
         .setup(|app| {
             // Live in the menu bar only: no Dock icon and no app switcher entry.
