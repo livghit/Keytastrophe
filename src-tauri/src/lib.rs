@@ -47,6 +47,8 @@ pub fn run() {
 
             // The HUD starts hidden so it can be sized and placed before it appears.
             let hud = windows::hud(handle)?;
+            #[cfg(target_os = "macos")]
+            let _ = hud.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
             if let Err(error) = windows::place_hud(
                 &hud,
                 initial.key_count,

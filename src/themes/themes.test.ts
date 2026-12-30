@@ -23,6 +23,7 @@ import {
 import {
   REQUIRED_CSS_VAR_NAMES,
   applyThemeToDocument,
+  parsePixelRadius,
   themeToCssVars,
 } from "./applyTheme";
 
@@ -488,5 +489,32 @@ describe("registry helpers, JSON schema, and document applier", () => {
         (globalThis as { document?: unknown }).document = previousDocument;
       }
     }
+  });
+
+  it("parses HUD CSS corner radii cleanly for native macOS window masking", () => {
+    assert.equal(parsePixelRadius("25px"), 25);
+    assert.equal(parsePixelRadius(" 12.5PX "), 12.5);
+    assert.equal(parsePixelRadius("0"), 0);
+    assert.equal(parsePixelRadius("0px"), 0);
+    assert.equal(parsePixelRadius("0%"), 0);
+    assert.equal(parsePixelRadius("1.5rem"), 24);
+    assert.equal(parsePixelRadius("50%"), 9999);
+    assert.equal(parsePixelRadius("999px"), 999);
+    assert.equal(parsePixelRadius("auto"), undefined);
+    assert.equal(parsePixelRadius("12px 24px"), undefined);
+  });
+
+  it("keeps outer CSS box-shadow and backdrop-filter off the frameless HUD root", () => {
+    const hudSource = readFileSync(join(THEMES_DIR, "..", "HudWindow.vue"), "utf8");
+    assert.equal(
+      hudSource.includes("var(--st-hud-shadow)"),
+      false,
+      "HudWindow.vue must not paint outer var(--st-hud-shadow) into the 100% frameless viewport corners",
+    );
+    assert.equal(
+      hudSource.includes("backdrop-filter"),
+      false,
+      "HudWindow.vue must not apply CSS backdrop-filter on the standalone HUD webview",
+    );
   });
 });

@@ -441,24 +441,23 @@ function pinLeavingKeycap(el: Element): void {
 
 /* ── Surface modes ────────────────────────────────────────────────────── */
 
-/* Translucent & solid themes paint their themed surface on EVERY platform. */
+/* Translucent & solid themes paint their themed surface on EVERY platform.
+   Keep shadows strictly inset: `.hud` fills 100% of the frameless window
+   viewport, so an outer `box-shadow` paints into the transparent corner
+   triangles and clips sharply against the rectangular window bounds (and on
+   macOS causes WindowServer to treat the full rectangle as shadow-casting). */
 :root[data-hud-surface="translucent"] .hud,
 :root[data-hud-surface="solid"] .hud {
   background: var(--st-hud-bg);
   box-shadow:
     inset 0 0 0 1px var(--st-hud-border),
-    inset 0 1px 0 var(--st-hud-highlight),
-    var(--st-hud-shadow);
-  -webkit-backdrop-filter: blur(var(--st-hud-blur));
-  backdrop-filter: blur(var(--st-hud-blur));
+    inset 0 1px 0 var(--st-hud-highlight);
 }
 
 /* macOS native Liquid Glass stays transparent so the system material shines. */
 :root[data-platform="macos"][data-hud-surface="native-glass"] .hud {
   background: transparent;
   box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 
 /* Windows/Linux fallback when a native-glass theme is active. */
@@ -466,10 +465,7 @@ function pinLeavingKeycap(el: Element): void {
   background: var(--st-hud-bg-fallback);
   box-shadow:
     inset 0 0 0 1px var(--st-hud-border),
-    inset 0 1px 0 var(--st-hud-highlight),
-    var(--st-hud-shadow);
-  -webkit-backdrop-filter: blur(var(--st-hud-blur));
-  backdrop-filter: blur(var(--st-hud-blur));
+    inset 0 1px 0 var(--st-hud-highlight);
 }
 
 /* ── Hide slot & accessible button ────────────────────────────────────── */

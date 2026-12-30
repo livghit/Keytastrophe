@@ -153,13 +153,34 @@ export function themeToCssVars(
   };
 }
 
-function parsePixelRadius(radius: string): number | undefined {
-  const match = radius.trim().match(/^(\d+(?:\.\d+)?)px$/i);
-  if (!match) {
-    return undefined;
+export function parsePixelRadius(radius: string): number | undefined {
+  const trimmed = radius.trim();
+  if (/^0+(?:\.0+)?$/.test(trimmed)) {
+    return 0;
   }
-  const parsed = Number(match[1]);
-  return Number.isFinite(parsed) ? parsed : undefined;
+
+  const pxMatch = trimmed.match(/^(\d+(?:\.\d+)?)px$/i);
+  if (pxMatch) {
+    const parsed = Number(pxMatch[1]);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+
+  const remMatch = trimmed.match(/^(\d+(?:\.\d+)?)r?em$/i);
+  if (remMatch) {
+    const parsed = Number(remMatch[1]) * 16;
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+
+  const pctMatch = trimmed.match(/^(\d+(?:\.\d+)?)%$/);
+  if (pctMatch) {
+    const pct = Number(pctMatch[1]);
+    if (Number.isFinite(pct)) {
+      if (pct <= 0) return 0;
+      if (pct >= 50) return 9999;
+    }
+  }
+
+  return undefined;
 }
 
 /**

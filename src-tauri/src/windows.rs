@@ -363,6 +363,118 @@ pub(crate) fn resize_hud(
     Ok(Some(next_pos))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct HudWindowSurfaceSpec {
+    pub(crate) use_native_effects: bool,
+    pub(crate) use_native_shadow: bool,
+    pub(crate) clip_content_layer: bool,
+    pub(crate) corner_radius: f64,
+}
+
+pub(crate) fn sanitize_hud_corner_radius(radius: Option<f64>) -> f64 {
+    radius
+        .filter(|r| r.is_finite() && *r >= 0.0)
+        .unwrap_or(DEFAULT_HUD_RADIUS)
+}
+
+pub(crate) fn clamp_corner_radius_to_bounds(radius: f64, width: f64, height: f64) -> f64 {
+    let min_dim = width.min(height);
+    if min_dim.is_finite() && min_dim > 0.0 {
+        radius.min(min_dim / 2.0)
+    } else {
+        radius
+    }
+}
+
+pub(crate) fn hud_surface_spec(
+    mode: HudSurfaceMode,
+    radius: Option<f64>,
+    bounds: Option<(f64, f64)>,
+) -> HudWindowSurfaceSpec {
+    let requested = sanitize_hud_corner_radius(radius);
+    match mode {
+        HudSurfaceMode::NativeGlass => {
+            let effect_radius = match bounds {
+                Some((width, height)) => clamp_corner_radius_to_bounds(requested, width, height),
+                None => requested,
+            };
+            HudWindowSurfaceSpec {
+                use_native_effects: true,
+                use_native_shadow: true,
+                clip_content_layer: false,
+                corner_radius: effect_radius,
+            }
+        }
+        HudSurfaceMode::Translucent | HudSurfaceMode::Solid => HudWindowSurfaceSpec {
+            use_native_effects: false,
+            use_native_shadow: false,
+            clip_content_layer: true,
+            corner_radius: requested,
+        },
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn current_logical_hud_size(window: &WebviewWindow) -> Option<(f64, f64)> {
+    let size = window.inner_size().ok()?;
+    let scale = effective_scale(window.scale_factor().ok()?);
+    Some((
+        f64::from(size.width) / scale,
+        f64::from(size.height) / scale,
+    ))
+}
+
+/// Synchronizes native macOS `NSWindow` shadow and `contentView` `CALayer`
+/// corner clipping on the AppKit main thread after native window effects have
+/// been applied or cleared.
+///
+/// On macOS (especially macOS 26/27 Tahoe), a borderless transparent `NSWindow`
+/// with `hasShadow = true` and no `NSGlassEffectView` / `NSVisualEffectView`
+/// draws a sharp 1px rectangular window rim and rectangular drop shadow behind
+/// the rounded CSS corners. Disabling `hasShadow` and clipping `contentView`'s
+/// backing layer to the theme's `corner_radius` eliminates every rectangular
+/// artifact for `translucent`/`solid` themes while restoring unclipped native
+/// shadow + Liquid Glass cleanly when switching back to `native-glass`.
+#[cfg(target_os = "macos")]
+fn sync_macos_hud_window_chrome(
+    window: &WebviewWindow,
+    spec: HudWindowSurfaceSpec,
+) -> tauri::Result<()> {
+    use objc2_app_kit::{NSColor, NSView, NSWindow};
+
+    let handle = window.clone();
+    window.run_on_main_thread(move || {
+        let Ok(ns_window_ptr) = handle.ns_window() else {
+            return;
+        };
+
+        // SAFETY: Executed on the AppKit main thread via `run_on_main_thread`,
+        // and `ns_window_ptr` is the live `NSWindow` owned by `handle`.
+        unsafe {
+            let ns_window = &*(ns_window_ptr as *const NSWindow);
+            ns_window.setOpaque(false);
+            ns_window.setBackgroundColor(Some(&NSColor::clearColor()));
+            ns_window.setHasShadow(spec.use_native_shadow);
+
+            if let Some(content_view) = ns_window.contentView() {
+                let view: &NSView = &content_view;
+                view.setWantsLayer(true);
+                if let Some(layer) = view.layer() {
+                    if spec.clip_content_layer {
+                        layer.setCornerRadius(spec.corner_radius);
+                        layer.setMasksToBounds(true);
+                    } else {
+                        layer.setCornerRadius(0.0);
+                        layer.setMasksToBounds(false);
+                    }
+                }
+            }
+
+            ns_window.invalidateShadow();
+        }
+    })
+}
+
 fn parse_theme_appearance(appearance: Option<&str>) -> Result<Option<Theme>, String> {
     match appearance {
         None => Ok(None),
@@ -376,8 +488,9 @@ fn parse_theme_appearance(appearance: Option<&str>) -> Result<Option<Theme>, Str
 
 /// Applies or clears native OS glass/vibrancy effects on the HUD window so
 /// native glass themes stay crisp while custom translucent/solid themes render
-/// without native tint bleed. When `appearance` is supplied, updates the
-/// window's native light/dark polarity so Liquid Glass matches the chosen theme.
+/// without native tint bleed or rectangular window frame artifacts. When
+/// `appearance` is supplied, updates the window's native light/dark polarity so
+/// Liquid Glass matches the chosen theme.
 pub(crate) fn apply_hud_surface_mode(
     window: &WebviewWindow,
     mode: HudSurfaceMode,
@@ -388,40 +501,48 @@ pub(crate) fn apply_hud_surface_mode(
         window.set_theme(Some(theme))?;
     }
 
-    match mode {
-        HudSurfaceMode::NativeGlass => {
-            #[cfg(target_os = "macos")]
-            {
-                use tauri::window::{Effect, EffectState, EffectsBuilder};
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::window::{Color, Effect, EffectState, EffectsBuilder};
 
-                let corner_radius = radius
-                    .filter(|r| r.is_finite() && *r >= 0.0)
-                    .unwrap_or(DEFAULT_HUD_RADIUS);
-                let effects = EffectsBuilder::new()
-                    .effects([Effect::LiquidGlassRegular, Effect::HudWindow])
-                    .state(EffectState::Active)
-                    .radius(corner_radius)
-                    .build();
-                window.set_effects(effects)
-            }
-            #[cfg(target_os = "windows")]
-            {
-                use tauri::window::{Effect, EffectsBuilder};
+        let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
+        let spec = hud_surface_spec(mode, radius, current_logical_hud_size(window));
 
-                let _ = radius;
-                let effects = EffectsBuilder::new().effect(Effect::Acrylic).build();
-                window.set_effects(effects)
-            }
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            {
-                let _ = (window, radius);
-                Ok(())
-            }
+        if spec.use_native_effects {
+            let effects = EffectsBuilder::new()
+                .effects([Effect::LiquidGlassRegular, Effect::HudWindow])
+                .state(EffectState::Active)
+                .radius(spec.corner_radius)
+                .build();
+            window.set_effects(effects)?;
+        } else {
+            window.set_effects(None)?;
         }
-        HudSurfaceMode::Translucent | HudSurfaceMode::Solid => {
-            let _ = radius;
+
+        sync_macos_hud_window_chrome(window, spec)
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::window::{Effect, EffectsBuilder};
+
+        let spec = hud_surface_spec(mode, radius, None);
+        window.set_shadow(spec.use_native_shadow)?;
+        if spec.use_native_effects {
+            let effects = EffectsBuilder::new().effect(Effect::Acrylic).build();
+            window.set_effects(effects)
+        } else {
             window.set_effects(None)
         }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let spec = hud_surface_spec(mode, radius, None);
+        if !spec.use_native_effects {
+            window.set_effects(None)?;
+        }
+        Ok(())
     }
 }
 
@@ -725,5 +846,40 @@ mod tests {
             Some(Theme::Dark)
         );
         assert!(parse_theme_appearance(Some("sepia")).is_err());
+    }
+
+    #[test]
+    fn hud_surface_spec_disables_native_shadow_and_clips_layer_for_painted_themes() {
+        let glass = hud_surface_spec(HudSurfaceMode::NativeGlass, Some(25.0), Some((336.0, 76.0)));
+        assert!(glass.use_native_effects);
+        assert!(glass.use_native_shadow);
+        assert!(!glass.clip_content_layer);
+        assert_eq!(glass.corner_radius, 25.0);
+
+        // Native glass pill radii clamp cleanly to half the shorter HUD edge.
+        let pill_glass = hud_surface_spec(
+            HudSurfaceMode::NativeGlass,
+            Some(999.0),
+            Some((280.0, 64.0)),
+        );
+        assert_eq!(pill_glass.corner_radius, 32.0);
+
+        // Translucent and solid themes drop native effects & native shadow and clip contentView.
+        for mode in [HudSurfaceMode::Translucent, HudSurfaceMode::Solid] {
+            let spec = hud_surface_spec(mode, Some(25.0), Some((336.0, 76.0)));
+            assert!(!spec.use_native_effects);
+            assert!(!spec.use_native_shadow);
+            assert!(spec.clip_content_layer);
+            assert_eq!(spec.corner_radius, 25.0);
+
+            let sharp = hud_surface_spec(mode, Some(0.0), Some((336.0, 76.0)));
+            assert_eq!(sharp.corner_radius, 0.0);
+
+            let invalid = hud_surface_spec(mode, Some(f64::NAN), Some((336.0, 76.0)));
+            assert_eq!(invalid.corner_radius, DEFAULT_HUD_RADIUS);
+
+            let negative = hud_surface_spec(mode, Some(-10.0), Some((336.0, 76.0)));
+            assert_eq!(negative.corner_radius, DEFAULT_HUD_RADIUS);
+        }
     }
 }
