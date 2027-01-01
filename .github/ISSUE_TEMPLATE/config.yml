@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/livghit/Keytastrophe/security/advisories/new
+    about: Privately report a security or privacy vulnerability in Keytastrophe.
+  - name: Interactive Theme Showcase
+    url: https://livghit.github.io/Keytastrophe/
+    about: Preview all 20 built-in themes and test the live HUD in your browser.

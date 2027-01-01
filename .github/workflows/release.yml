@@ -1,0 +1,275 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional git tag to build and attach to a draft GitHub Release (e.g. v1.0.0). Leave empty for a dry-run artifact build."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-macos:
+    name: Build & Draft Release (macOS Universal)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAURI_VERSION=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            CREATE_RELEASE="true"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            if [[ ! "${INPUT_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+              echo "::error::Invalid tag input '${INPUT_TAG}'; expected semantic version tag like v1.0.0."
+              exit 1
+            fi
+            TAG="${INPUT_TAG}"
+            CREATE_RELEASE="true"
+          else
+            TAG="v${TAURI_VERSION}"
+            CREATE_RELEASE="false"
+          fi
+
+          VERSION="${TAG#v}"
+          if [[ "${CREATE_RELEASE}" == "true" && "${VERSION}" != "${TAURI_VERSION}" ]]; then
+            echo "::error::Release tag '${TAG}' (version '${VERSION}') does not match src-tauri/tauri.conf.json version '${TAURI_VERSION}'."
+            exit 1
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "create_release=${CREATE_RELEASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Set up Rust stable (Apple Silicon + Intel)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run pre-release verification
+        run: |
+          bun run check
+          bun test
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Check optional Apple signing configuration
+        id: signing
+        shell: bash
+        env:
+          HAS_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          HAS_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "${HAS_CERT}" == "true" ]]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "notarized=${HAS_NOTARY}" >> "$GITHUB_OUTPUT"
+            echo "Apple Developer ID signing enabled (notarized=${HAS_NOTARY})."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+            echo "No APPLE_CERTIFICATE secret found; building ad-hoc / unsigned macOS Universal bundle."
+          fi
+
+      - name: Build macOS Universal bundle (.app & .dmg)
+        shell: bash
+        env:
+          IS_SIGNED: ${{ steps.signing.outputs.signed }}
+          IS_NOTARIZED: ${{ steps.signing.outputs.notarized }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [[ "${IS_SIGNED}" != "true" ]]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          else
+            if [[ "${IS_NOTARIZED}" != "true" ]]; then
+              unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            fi
+            for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              if [[ -z "${!var:-}" ]]; then
+                unset "$var"
+              fi
+            done
+          fi
+          bun tauri build --target universal-apple-darwin --bundles app,dmg
+
+      - name: Stage release artifacts & SHA256SUMS.txt
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="src-tauri/target/universal-apple-darwin/release/bundle"
+          OUT_DIR="release-artifacts"
+          rm -rf "${OUT_DIR}"
+          mkdir -p "${OUT_DIR}"
+
+          DMG_SRC=$(find "${BUNDLE_DIR}/dmg" -maxdepth 1 -name "*.dmg" -print -quit)
+          if [[ -z "${DMG_SRC}" ]]; then
+            echo "::error::Expected DMG artifact not found in ${BUNDLE_DIR}/dmg"
+            exit 1
+          fi
+          cp "${DMG_SRC}" "${OUT_DIR}/Keytastrophe_${VERSION}_universal.dmg"
+
+          APP_DIR="${BUNDLE_DIR}/macos/Keytastrophe.app"
+          if [[ ! -d "${APP_DIR}" ]]; then
+            echo "::error::Expected app bundle not found at ${APP_DIR}"
+            exit 1
+          fi
+          COPYFILE_DISABLE=1 tar -czf "${OUT_DIR}/Keytastrophe_${VERSION}_universal.app.tar.gz" \
+            -C "${BUNDLE_DIR}/macos" \
+            "Keytastrophe.app"
+
+          (
+            cd "${OUT_DIR}"
+            shasum -a 256 \
+              "Keytastrophe_${VERSION}_universal.dmg" \
+              "Keytastrophe_${VERSION}_universal.app.tar.gz" \
+              > SHA256SUMS.txt
+          )
+
+          ls -lh "${OUT_DIR}"
+          cat "${OUT_DIR}/SHA256SUMS.txt"
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: keytastrophe-${{ steps.meta.outputs.tag }}-macos-universal
+          path: release-artifacts/*
+          retention-days: 14
+
+      - name: Generate release notes
+        if: steps.meta.outputs.create_release == 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          IS_SIGNED: ${{ steps.signing.outputs.signed }}
+          IS_NOTARIZED: ${{ steps.signing.outputs.notarized }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > release-notes.md
+          import os, re, pathlib
+
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          is_signed = os.environ["IS_SIGNED"] == "true"
+          is_notarized = os.environ["IS_NOTARIZED"] == "true"
+
+          changelog_path = pathlib.Path("CHANGELOG.md")
+          section_body = ""
+          if changelog_path.exists():
+              text = changelog_path.read_text(encoding="utf-8")
+              pattern = rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|^\[[^\]]+\]:\s|\Z)"
+              match = re.search(pattern, text, flags=re.MULTILINE | re.DOTALL)
+              if match:
+                  section_body = match.group(1).strip()
+
+          lines = [
+              f"## Keytastrophe {tag}",
+              "",
+              "Universal macOS build (Apple Silicon + Intel, macOS 12.0+).",
+              "",
+              "### Install on macOS",
+              "",
+              f"1. Download `Keytastrophe_{version}_universal.dmg` below and drag **Keytastrophe.app** into **Applications**.",
+              "2. Launch Keytastrophe and grant **Input Monitoring** under **System Settings → Privacy & Security → Input Monitoring** (or via **Settings → General & Capture → macOS Permissions**).",
+              "",
+          ]
+
+          if not (is_signed and is_notarized):
+              lines.extend([
+                  "> [!IMPORTANT]",
+                  "> **Unsigned macOS build (Gatekeeper notice)**",
+                  ">",
+                  "> This build is not yet signed/notarized with an Apple Developer ID. macOS Gatekeeper may block the first launch with *\"Apple could not verify Keytastrophe\"* or *\"Keytastrophe is damaged\"*.",
+                  ">",
+                  "> After dragging `Keytastrophe.app` to `/Applications`, clear the quarantine attribute in Terminal:",
+                  "> ```bash",
+                  "> xattr -cr /Applications/Keytastrophe.app",
+                  "> ```",
+                  "> Or open it once, then allow it under **System Settings → Privacy & Security → Open Anyway**.",
+                  ">",
+                  "> *Updating from a previous unsigned build:* macOS ties TCC permissions to the binary signature, so you may need to toggle or re-add `Keytastrophe.app` under **Input Monitoring** after upgrading.",
+                  "",
+              ])
+
+          lines.extend([
+              "### Verify Checksums",
+              "",
+              "```bash",
+              "shasum -a 256 -c SHA256SUMS.txt",
+              "```",
+              "",
+              "Try all 20 built-in themes live in your browser at the [Keytastrophe Theme Showcase](https://livghit.github.io/Keytastrophe/).",
+              "",
+          ])
+
+          if section_body:
+              lines.extend([
+                  "---",
+                  "",
+                  f"### What's Changed in {tag}",
+                  "",
+                  section_body,
+                  "",
+              ])
+
+          print("\n".join(lines))
+          PY
+          cat release-notes.md
+
+      - name: Create or update draft GitHub Release
+        if: steps.meta.outputs.create_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --title "Keytastrophe ${TAG}" \
+              --notes-file release-notes.md
+            gh release upload "${TAG}" release-artifacts/* --clobber
+          else
+            gh release create "${TAG}" release-artifacts/* \
+              --draft \
+              --title "Keytastrophe ${TAG}" \
+              --notes-file release-notes.md
+          fi

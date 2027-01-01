@@ -1,0 +1,92 @@
+name: Bug Report
+description: Report a bug, crash, or unexpected behavior in Keytastrophe.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill out the details below so we can reproduce and fix it quickly.
+        If this is a security vulnerability, please use [Private Vulnerability Reporting](https://github.com/livghit/Keytastrophe/security/advisories/new) instead of a public issue.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear, concise description of the bug.
+      placeholder: Describe the unexpected behavior...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to trigger the issue.
+      value: |
+        1. Launch Keytastrophe
+        2. ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen instead.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Keytastrophe version
+      description: Check Settings -> About or the DMG filename.
+      placeholder: "e.g. 1.0.0 (or git commit hash)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows
+        - Linux (X11)
+        - Linux (Wayland — note: not currently supported)
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: OS version
+      placeholder: "e.g. macOS 15.3 / macOS 26.0 / Windows 11 24H2 / Ubuntu 24.04"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: macos_checks
+    attributes:
+      label: macOS permissions & install checks (macOS only)
+      options:
+        - label: Input Monitoring is granted in System Settings -> Privacy & Security -> Input Monitoring
+        - label: Restarted Keytastrophe after granting Input Monitoring
+        - label: Installed from an unsigned GitHub Release DMG (cleared quarantine with `xattr -cr`)
+        - label: Built locally from source (`bun tauri dev` / `bun tauri build`)
+
+  - type: input
+    id: theme_mode
+    attributes:
+      label: Active theme & surface mode (if UI/HUD related)
+      placeholder: "e.g. glass-dark (native-glass), catppuccin-mocha (translucent), or custom theme"
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Screenshots, logs, or extra context
+      description: Paste any terminal output, crash trace, or drag-and-drop screenshots here.
+      placeholder: Optional logs or screenshots...

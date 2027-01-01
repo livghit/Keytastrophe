@@ -1,0 +1,51 @@
+name: Theme Submission / Request
+description: Propose or submit a new single-file built-in color theme for Keytastrophe.
+title: "[Theme]: "
+labels: ["theme"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Built-in themes live as single JSON files in `src/themes/builtin/<id>.json` and require **zero TypeScript or Rust edits**.
+        Feel free to open a PR directly (see `CONTRIBUTING.md`), or use this form to share a theme or request a color scheme.
+
+  - type: input
+    id: theme_name
+    attributes:
+      label: Theme display name & kebab-case ID
+      placeholder: "e.g. Midnight Amber (`midnight-amber`)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: appearance
+    attributes:
+      label: Appearance polarity
+      options:
+        - dark
+        - light
+        - Both (paired light & dark themes)
+    validations:
+      required: true
+
+  - type: input
+    id: credit
+    attributes:
+      label: Upstream author / palette credit & license
+      description: Link to the upstream color scheme if adapting an existing palette.
+      placeholder: "e.g. Original palette by ..., MIT License"
+    validations:
+      required: true
+
+  - type: textarea
+    id: theme_json
+    attributes:
+      label: Theme JSON (optional if requesting a scheme)
+      description: Paste your schemaVersion 1 JSON validated against `src/themes/theme.schema.json`.
+      render: json
+
+  - type: textarea
+    id: preview
+    attributes:
+      label: Preview screenshot or notes
+      description: Drag-and-drop a screenshot of the HUD / Settings window using this theme if available.

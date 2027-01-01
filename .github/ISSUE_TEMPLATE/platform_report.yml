@@ -1,0 +1,62 @@
+name: Platform Test Report (Windows / Linux)
+description: Share hardware test results from running Keytastrophe on Windows or Linux.
+title: "[Platform Report]: "
+labels: ["platform-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Windows and Linux backends are implemented and unit-tested, and real hardware reports are hugely helpful for promoting them to full release support. Thank you for testing!
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (X11)
+        - Linux (Wayland)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: env_details
+    attributes:
+      label: OS version, desktop environment & display setup
+      description: Include distro/DE on Linux and whether you use HiDPI or multi-monitor mixed-DPI displays.
+      placeholder: "e.g. Ubuntu 24.04 GNOME X11, dual 1080p + 4K 150% monitors"
+    validations:
+      required: true
+
+  - type: input
+    id: install_method
+    attributes:
+      label: How did you run Keytastrophe?
+      placeholder: "e.g. Built from source on commit abc1234 with bun tauri build"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: What worked?
+      options:
+        - label: App compiled and launched cleanly
+        - label: Floating HUD rendered without window frame / transparency glitches
+        - label: Standard letters, numbers, and symbols captured accurately
+        - label: Modifiers and shortcut chords (e.g. Ctrl+Shift+P, Ctrl+C) rendered cleanly without repeat floods
+        - label: System tray icon and menu actions worked
+        - label: Global shortcuts (Pause Capture / Show-Hide HUD) worked
+        - label: Settings window, theme switching, and settings persistence worked
+        - label: Click-through lock and multi-monitor drag/anchor positioning worked
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Observations, failures, or terminal output
+      description: Share anything that failed, felt off, or produced console/terminal logs.
+      placeholder: Describe what worked, what didn't, and paste any logs or screenshots...
+    validations:
+      required: true
