@@ -167,7 +167,7 @@ jobs:
           cat "${OUT_DIR}/SHA256SUMS.txt"
 
       - name: Upload workflow build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: keytastrophe-${{ steps.meta.outputs.tag }}-macos-universal
           path: release-artifacts/*
