@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { getVersion } from "@tauri-apps/api/app";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
+import packageMeta from "../package.json";
 import {
   AUTO_HIDE_OPTIONS,
   DEFAULT_SETTINGS,
+  DEFAULT_SHORTCUT_TOGGLE_HUD,
+  DEFAULT_SHORTCUT_TOGGLE_PAUSE,
   HUD_SIZE_OPTIONS,
+  createKeyedCoalescer,
   settingsCommands,
   useSettingsState,
   type HudPositionPreset,
@@ -15,13 +21,10 @@ import {
   type PlatformName,
   type Settings,
   type SettingsPatch,
+  type SettingsTab,
+  type ShortcutStatus,
 } from "./composables/useSettings";
 import { useTheme } from "./composables/useTheme";
-import {
-  DEFAULT_DARK_THEME_ID,
-  DEFAULT_LIGHT_THEME_ID,
-  isBuiltinThemeId,
-} from "./themes/registry";
 import type {
   ThemeAppearance,
   ThemeDefinition,
@@ -38,9 +41,31 @@ import AppSelect from "./components/ui/AppSelect.vue";
 import AppSlider from "./components/ui/AppSlider.vue";
 import AppSwitch from "./components/ui/AppSwitch.vue";
 
-type SettingsTab = "themes" | "hud" | "general" | "about";
+const GITHUB_REPO_URL = "https://github.com/livghit/Keytastrophe";
+const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
+const GITHUB_ISSUES_URL = `${GITHUB_REPO_URL}/issues`;
+const GITHUB_LICENSE_URL = `${GITHUB_REPO_URL}/blob/master/LICENSE`;
 
-const APP_VERSION = "1.0.0";
+const VALID_TABS: readonly SettingsTab[] = ["themes", "hud", "general", "about"];
+
+function parseSettingsTab(raw: unknown): SettingsTab | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const normalized = raw.trim().toLowerCase() as SettingsTab;
+  return VALID_TABS.includes(normalized) ? normalized : null;
+}
+
+function readInitialTab(): SettingsTab {
+  if (typeof window !== "undefined") {
+    const param = new URLSearchParams(window.location.search).get("tab");
+    const parsed = parseSettingsTab(param);
+    if (parsed) {
+      return parsed;
+    }
+  }
+  return "themes";
+}
 
 const NAV_TABS: readonly { id: SettingsTab; label: string }[] = [
   { id: "themes", label: "Themes" },
@@ -76,6 +101,7 @@ const {
 
 const {
   allThemes,
+  builtinThemes,
   customThemeErrors,
   themesDir,
   activeTheme,
@@ -89,18 +115,39 @@ const {
   exportThemeJson,
 } = useTheme({ settings, syncNativeSurface: false });
 
-const activeTab = ref<SettingsTab>("themes");
+const appVersion = ref<string>(packageMeta.version || "1.0.0");
+const activeTab = ref<SettingsTab>(readInitialTab());
 const tabButtonRefs = ref<HTMLButtonElement[]>([]);
 const positionButtonRefs = ref<HTMLButtonElement[]>([]);
+const permissionsSectionRef = ref<HTMLElement | null>(null);
 const actionError = ref<string | null>(null);
 const dismissSettingsError = ref(false);
 const pendingKeys = ref<Set<string>>(new Set());
 
+function setPending(key: string, active: boolean) {
+  const next = new Set(pendingKeys.value);
+  if (active) {
+    next.add(key);
+  } else {
+    next.delete(key);
+  }
+  pendingKeys.value = next;
+}
+
+function isPending(key: string): boolean {
+  return pendingKeys.value.has(key);
+}
+
+// Latest-wins per-key async coalescer so rapid slider arrow keys and fast
+// theme card clicks never drop mutations or snap controls backward.
+const coalescer = createKeyedCoalescer(setPending);
+
 // Launch at login
 const launchAtLogin = ref(false);
 const launchAtLoginReady = ref(false);
+const launchAtLoginError = ref<string | null>(null);
 
-// Platform & macOS permissions
+// Platform & OS permissions
 function readInitialPlatform(): PlatformName {
   if (typeof document !== "undefined") {
     const attr = document.documentElement.dataset.platform;
@@ -114,6 +161,19 @@ function readInitialPlatform(): PlatformName {
 const platform = ref<PlatformName>(readInitialPlatform());
 const permissions = ref<PermissionStatus | null>(null);
 const permissionsLoading = ref(false);
+const permissionsError = ref<string | null>(null);
+const retryCaptureNotice = ref<string | null>(null);
+let retryCaptureTimer: ReturnType<typeof setTimeout> | undefined;
+let previousInputMonitoring: boolean | null = null;
+
+// Global shortcuts status & interactive recorder
+const shortcutStatus = ref<ShortcutStatus | null>(null);
+const shortcutStatusLoaded = ref(false);
+const shortcutStatusError = ref<string | null>(null);
+const recordingShortcut = ref<"pause" | "hud" | null>(null);
+
+// Opposite-polarity temporary preview override (from ThemeGallery)
+const previewOverrideTheme = ref<ThemeEntry | null>(null);
 
 // Smooth live slider drafts (update ThemePreview at 60fps; commit on release)
 const draftKeyCount = ref<number>(DEFAULT_SETTINGS.keyCount);
@@ -129,12 +189,26 @@ const editorOpen = ref(false);
 const editorMode = ref<"create" | "edit" | "duplicate">("create");
 const editorInitialTheme = ref<ThemeDefinition | null>(null);
 
+let unlistenNavigate: UnlistenFn | undefined;
+let unlistenShortcuts: UnlistenFn | undefined;
+
 const currentSettings = computed<Settings>(
   () => settings.value ?? DEFAULT_SETTINGS,
 );
 const controlsDisabled = computed(() => !settings.value);
 const traySurfaceName = computed(() =>
   platform.value === "macos" ? "menu bar" : "system tray",
+);
+
+const showPermissionWarningBanner = computed(
+  () =>
+    platform.value === "macos" &&
+    permissions.value !== null &&
+    !permissions.value.inputMonitoring,
+);
+
+const accessibilityIsRequired = computed(
+  () => permissions.value?.accessibilityRequired === true,
 );
 
 const visibleBannerError = computed(() => {
@@ -148,11 +222,22 @@ const visibleBannerError = computed(() => {
 });
 
 const initialLoadFailed = computed(
-  () => !settings.value && !settingsLoading.value && Boolean(settingsError.value),
+  () =>
+    !settings.value && !settingsLoading.value && Boolean(settingsError.value),
 );
 
 const existingThemeIds = computed(() =>
   allThemes.value.map((entry) => entry.definition.id),
+);
+
+const displayedPreviewTheme = computed(
+  () => previewOverrideTheme.value?.resolved ?? resolvedActiveTheme.value,
+);
+
+const previewNoticeLabel = computed(() =>
+  previewOverrideTheme.value
+    ? `Previewing ${previewOverrideTheme.value.definition.name}`
+    : null,
 );
 
 const keyLabelPreviewHint = computed(() => {
@@ -170,14 +255,40 @@ const keyLabelPreviewHint = computed(() => {
     : "Uses native text labels on this OS and symbols on macOS.";
 });
 
+const themeCredits = computed(() => {
+  const grouped = new Map<string, { label: string; author: string }>();
+  for (const entry of builtinThemes.value) {
+    const author = entry.definition.author?.trim();
+    if (!author || author.toLowerCase() === "keytastrophe") {
+      continue;
+    }
+    const label = entry.definition.family?.trim() || entry.definition.name;
+    const key = `${label.toLowerCase()}::${author.toLowerCase()}`;
+    if (!grouped.has(key)) {
+      grouped.set(key, { label, author });
+    }
+  }
+  return Array.from(grouped.values()).sort((a, b) =>
+    a.label.localeCompare(b.label),
+  );
+});
+
+watch(activeTab, () => {
+  recordingShortcut.value = null;
+});
+
 watch(
   settings,
   (next) => {
     if (!next) {
       return;
     }
-    draftKeyCount.value = next.keyCount;
-    draftHudOpacity.value = next.hudOpacity;
+    if (!isPending("keyCount")) {
+      draftKeyCount.value = next.keyCount;
+    }
+    if (!isPending("hudOpacity")) {
+      draftHudOpacity.value = next.hudOpacity;
+    }
     dismissSettingsError.value = false;
   },
   { immediate: true },
@@ -193,54 +304,33 @@ function formatCause(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-function isPending(key: string): boolean {
-  return pendingKeys.value.has(key);
-}
-
-function setPending(key: string, active: boolean) {
-  const next = new Set(pendingKeys.value);
-  if (active) {
-    next.add(key);
-  } else {
-    next.delete(key);
-  }
-  pendingKeys.value = next;
-}
-
-/**
- * Serializes per-key async operations so rapid double-clicks can never race.
- */
-async function runGuarded(
+async function runCoalesced<T>(
   key: string,
-  operation: () => Promise<unknown>,
+  operation: () => Promise<T>,
   failurePrefix: string,
-): Promise<boolean> {
-  if (isPending(key)) {
-    return false;
-  }
-  setPending(key, true);
-  try {
-    await operation();
+): Promise<"ok" | "superseded" | "error"> {
+  const result = await coalescer.enqueue(key, operation);
+  if (result.status === "ok") {
     actionError.value = null;
-    return true;
-  } catch (cause) {
-    actionError.value = `${failurePrefix}: ${formatCause(cause)}`;
-    console.error(failurePrefix, cause);
-    return false;
-  } finally {
-    setPending(key, false);
+    return "ok";
   }
+  if (result.status === "superseded") {
+    return "superseded";
+  }
+  actionError.value = `${failurePrefix}: ${formatCause(result.error)}`;
+  console.error(failurePrefix, result.error);
+  return "error";
 }
 
 async function patchSettings(
   key: string,
   patch: SettingsPatch,
   failurePrefix: string,
-): Promise<boolean> {
+): Promise<"ok" | "superseded" | "error"> {
   if (!settings.value) {
-    return false;
+    return "error";
   }
-  return runGuarded(
+  return runCoalesced(
     key,
     () => settingsCommands.updateSettings(patch),
     failurePrefix,
@@ -295,7 +385,7 @@ function setPositionButtonRef(el: unknown, index: number) {
 }
 
 function onPositionKeydown(event: KeyboardEvent, index: number) {
-  if (controlsDisabled.value || isPending("hudPosition")) {
+  if (controlsDisabled.value) {
     return;
   }
 
@@ -330,28 +420,22 @@ function onPositionKeydown(event: KeyboardEvent, index: number) {
   }
 }
 
-function onDeletedTheme(deletedId: string) {
-  if (!settings.value || isBuiltinThemeId(deletedId)) {
-    return;
-  }
-  const patch: SettingsPatch = {};
-  if (settings.value.themeId === deletedId) {
-    patch.themeId = DEFAULT_DARK_THEME_ID;
-  }
-  if (settings.value.lightThemeId === deletedId) {
-    patch.lightThemeId = DEFAULT_LIGHT_THEME_ID;
-  }
-  if (settings.value.darkThemeId === deletedId) {
-    patch.darkThemeId = DEFAULT_DARK_THEME_ID;
-  }
-  if (Object.keys(patch).length > 0) {
-    void patchSettings("theme", patch, "Could not fall back to default theme");
-  }
+function jumpToPermissions() {
+  activeTab.value = "general";
+  void nextTick(() => {
+    permissionsSectionRef.value?.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+    });
+  });
 }
 
 // ── Theme actions ────────────────────────────────────────────────────────
 
 function onToggleSyncWithSystem(value: boolean) {
+  if (!value) {
+    previewOverrideTheme.value = null;
+  }
   void patchSettings(
     "syncThemeWithSystem",
     { syncThemeWithSystem: value },
@@ -369,6 +453,7 @@ function onSelectTheme(entry: ThemeEntry) {
     void patchSettings("theme", patch, "Could not assign theme");
     return;
   }
+  previewOverrideTheme.value = null;
   void patchSettings("theme", { themeId: id }, "Could not switch theme");
 }
 
@@ -376,6 +461,19 @@ function onAssignThemeSlot(slot: ThemeAppearance, id: string) {
   const patch: SettingsPatch =
     slot === "light" ? { lightThemeId: id } : { darkThemeId: id };
   void patchSettings(`slot-${slot}`, patch, `Could not update ${slot} theme`);
+}
+
+function onPreviewThemeOverride(entry: ThemeEntry | null) {
+  previewOverrideTheme.value = entry;
+}
+
+function onSwitchToManualTheme(entry: ThemeEntry) {
+  previewOverrideTheme.value = null;
+  void patchSettings(
+    "theme",
+    { syncThemeWithSystem: false, themeId: entry.definition.id },
+    "Could not switch to manual theme",
+  );
 }
 
 function openCreateThemeModal() {
@@ -402,15 +500,13 @@ async function onEditorSaved(payload: { entry: ThemeEntry; apply: boolean }) {
     return;
   }
 
+  previewOverrideTheme.value = null;
   const { id, appearance } = payload.entry.definition;
   if (!currentSettings.value.syncThemeWithSystem) {
     await patchSettings("theme", { themeId: id }, "Could not apply saved theme");
     return;
   }
 
-  // If system sync is active and the saved theme matches current OS appearance,
-  // assign it to the active slot; otherwise switch directly so "Save & Apply"
-  // always produces immediate visible feedback.
   if (appearance === systemAppearance.value) {
     const patch: SettingsPatch =
       appearance === "light" ? { lightThemeId: id } : { darkThemeId: id };
@@ -457,8 +553,8 @@ function onCommitKeyCount(value: number) {
     "keyCount",
     { keyCount: clamped },
     "Could not change key count",
-  ).then((ok) => {
-    if (!ok && settings.value) {
+  ).then((status) => {
+    if (status === "error" && settings.value && !isPending("keyCount")) {
       draftKeyCount.value = settings.value.keyCount;
     }
   });
@@ -471,8 +567,8 @@ function onCommitHudOpacity(value: number) {
     "hudOpacity",
     { hudOpacity: normalized },
     "Could not change HUD opacity",
-  ).then((ok) => {
-    if (!ok && settings.value) {
+  ).then((status) => {
+    if (status === "error" && settings.value && !isPending("hudOpacity")) {
       draftHudOpacity.value = settings.value.hudOpacity;
     }
   });
@@ -495,7 +591,7 @@ function onSelectPosition(preset: HudPositionPreset) {
 }
 
 function onResetPosition() {
-  void runGuarded(
+  void runCoalesced(
     "resetPosition",
     async () => {
       await settingsCommands.resetWindowPosition();
@@ -516,6 +612,22 @@ function onTogglePaused(value: boolean) {
     "paused",
     { paused: value },
     "Could not change capture pause state",
+  );
+}
+
+function onToggleChordGrouping(value: boolean) {
+  void patchSettings(
+    "chordGrouping",
+    { chordGrouping: value },
+    "Could not update shortcut chord grouping",
+  );
+}
+
+function onToggleUppercaseLetters(value: boolean) {
+  void patchSettings(
+    "uppercaseLetters",
+    { uppercaseLetters: value },
+    "Could not update uppercase keycap letters",
   );
 }
 
@@ -552,28 +664,236 @@ function onToggleShowOnStartup(value: boolean) {
 }
 
 function onToggleLaunchAtLogin(nextValue: boolean) {
-  void runGuarded(
+  void runCoalesced(
     "launchAtLogin",
     async () => {
       await (nextValue ? enable() : disable());
       launchAtLogin.value = await isEnabled();
+      launchAtLoginError.value = null;
     },
     "Could not update Launch at Login",
   );
 }
 
-// ── Permissions (macOS) ──────────────────────────────────────────────────
+// ── Global Shortcuts ─────────────────────────────────────────────────────
+
+async function refreshShortcutStatus() {
+  try {
+    shortcutStatus.value = await settingsCommands.getShortcutStatus();
+    shortcutStatusError.value = null;
+  } catch (cause) {
+    shortcutStatusError.value = formatCause(cause);
+  } finally {
+    shortcutStatusLoaded.value = true;
+  }
+}
+
+function onToggleGlobalShortcuts(value: boolean) {
+  void patchSettings(
+    "globalShortcutsEnabled",
+    { globalShortcutsEnabled: value },
+    "Could not update global shortcuts",
+  ).then((res) => {
+    if (res === "ok") {
+      void refreshShortcutStatus();
+    }
+  });
+}
+
+function updateShortcutValue(which: "pause" | "hud", value: string) {
+  const key = which === "pause" ? "shortcutTogglePause" : "shortcutToggleHud";
+  const patch: SettingsPatch =
+    which === "pause"
+      ? { shortcutTogglePause: value }
+      : { shortcutToggleHud: value };
+
+  void patchSettings(key, patch, "Could not update global shortcut").then(
+    (res) => {
+      if (res === "ok") {
+        void refreshShortcutStatus();
+      }
+    },
+  );
+}
+
+function formatShortcutDisplay(accelerator: string): string {
+  const trimmed = accelerator.trim();
+  if (!trimmed) {
+    return "Not set";
+  }
+  const parts = trimmed.split("+").map((p) => p.trim()).filter(Boolean);
+  if (platform.value === "macos") {
+    return parts
+      .map((part) => {
+        switch (part.toLowerCase()) {
+          case "commandorcontrol":
+          case "cmdorctrl":
+          case "command":
+          case "cmd":
+          case "super":
+            return "⌘";
+          case "shift":
+            return "⇧";
+          case "alt":
+          case "option":
+            return "⌥";
+          case "control":
+          case "ctrl":
+            return "⌃";
+          default:
+            return part.toUpperCase();
+        }
+      })
+      .join("");
+  }
+
+  return parts
+    .map((part) => {
+      switch (part.toLowerCase()) {
+        case "commandorcontrol":
+        case "cmdorctrl":
+          return "Ctrl";
+        case "control":
+        case "ctrl":
+          return "Ctrl";
+        case "alt":
+        case "option":
+          return "Alt";
+        case "shift":
+          return "Shift";
+        case "super":
+        case "command":
+        case "cmd":
+          return platform.value === "windows" ? "Win" : "Super";
+        default:
+          return part.length === 1 ? part.toUpperCase() : part;
+      }
+    })
+    .join("+");
+}
+
+function keyEventToAccelerator(event: KeyboardEvent): string | null {
+  const ignoredKeys = new Set([
+    "Shift",
+    "Control",
+    "Alt",
+    "Meta",
+    "OS",
+    "CapsLock",
+    "Fn",
+  ]);
+  if (ignoredKeys.has(event.key)) {
+    return null;
+  }
+
+  const mods: string[] = [];
+  if (platform.value === "macos") {
+    if (event.metaKey) {
+      mods.push("CommandOrControl");
+    }
+    if (event.ctrlKey) {
+      mods.push("Control");
+    }
+  } else {
+    if (event.ctrlKey) {
+      mods.push("CommandOrControl");
+    }
+    if (event.metaKey) {
+      mods.push("Super");
+    }
+  }
+  if (event.altKey) {
+    mods.push("Alt");
+  }
+  if (event.shiftKey) {
+    mods.push("Shift");
+  }
+  if (mods.length === 0) {
+    return null;
+  }
+
+  let mainKey = "";
+  if (/^Key[A-Z]$/.test(event.code)) {
+    mainKey = event.code.slice(3);
+  } else if (/^Digit[0-9]$/.test(event.code)) {
+    mainKey = event.code.slice(5);
+  } else if (/^F([1-9]|1[0-9]|20)$/.test(event.code)) {
+    mainKey = event.code;
+  } else if (event.code === "Space") {
+    mainKey = "Space";
+  } else if (event.key.length === 1 && /[a-z0-9]/i.test(event.key)) {
+    mainKey = event.key.toUpperCase();
+  } else {
+    return null;
+  }
+
+  return [...mods, mainKey].join("+");
+}
+
+function toggleShortcutRecording(which: "pause" | "hud") {
+  recordingShortcut.value = recordingShortcut.value === which ? null : which;
+}
+
+function onRecorderKeydown(event: KeyboardEvent) {
+  if (!recordingShortcut.value) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+
+  if (event.key === "Escape") {
+    recordingShortcut.value = null;
+    return;
+  }
+
+  if (
+    (event.key === "Backspace" || event.key === "Delete") &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey
+  ) {
+    const target = recordingShortcut.value;
+    recordingShortcut.value = null;
+    updateShortcutValue(target, "");
+    return;
+  }
+
+  const accel = keyEventToAccelerator(event);
+  if (accel) {
+    const target = recordingShortcut.value;
+    recordingShortcut.value = null;
+    updateShortcutValue(target, accel);
+  }
+}
+
+// ── Permissions (macOS & Linux Wayland) ──────────────────────────────────
+
+function normalizePlatform(raw: PermissionStatus["platform"]): PlatformName {
+  if (raw === "macos" || raw === "windows" || raw === "linux") {
+    return raw;
+  }
+  return platform.value;
+}
 
 async function refreshPermissions() {
   if (permissionsLoading.value) {
     return;
   }
   permissionsLoading.value = true;
+  permissionsError.value = null;
   try {
     const status = await settingsCommands.checkPermissions();
+    const wasMissing = previousInputMonitoring === false;
     permissions.value = status;
-    platform.value = status.platform;
+    platform.value = normalizePlatform(status.platform);
+    previousInputMonitoring = status.inputMonitoring;
+
+    if (wasMissing && status.inputMonitoring) {
+      void settingsCommands.retryKeystrokeStream().catch(() => {});
+    }
   } catch (cause) {
+    permissionsError.value = formatCause(cause);
     console.error("Could not check OS permissions:", cause);
   } finally {
     permissionsLoading.value = false;
@@ -581,29 +901,77 @@ async function refreshPermissions() {
 }
 
 function onRequestPermissions() {
-  void runGuarded(
+  void runCoalesced(
     "requestPermissions",
     async () => {
       const status = await settingsCommands.requestPermissions();
+      const wasMissing = previousInputMonitoring === false;
       permissions.value = status;
-      platform.value = status.platform;
+      permissionsError.value = null;
+      platform.value = normalizePlatform(status.platform);
+      previousInputMonitoring = status.inputMonitoring;
+      if (wasMissing && status.inputMonitoring) {
+        await settingsCommands.retryKeystrokeStream().catch(() => {});
+      }
     },
     "Could not request macOS permissions",
   );
 }
 
 function onOpenPermissionSettings(target: PermissionTarget) {
-  void runGuarded(
+  void runCoalesced(
     `openPerm-${target}`,
     () => settingsCommands.openPermissionSettings(target),
     "Could not open System Settings",
   );
 }
 
+function onRetryCaptureFromSettings() {
+  void runCoalesced(
+    "retryCapture",
+    async () => {
+      await settingsCommands.retryKeystrokeStream();
+      retryCaptureNotice.value =
+        "Reconnecting capture stream… If macOS still blocks input, click Restart Keytastrophe.";
+      clearTimeout(retryCaptureTimer);
+      retryCaptureTimer = setTimeout(() => {
+        retryCaptureNotice.value = null;
+      }, 4500);
+    },
+    "Could not retry keystroke capture",
+  );
+}
+
+function onRelaunchApp() {
+  void runCoalesced(
+    "relaunchApp",
+    () => settingsCommands.relaunchApp(),
+    "Could not restart Keytastrophe",
+  );
+}
+
 // ── About actions ────────────────────────────────────────────────────────
 
+function onOpenExternalLink(url: string) {
+  void runCoalesced(
+    `openUrl-${url}`,
+    async () => {
+      try {
+        await settingsCommands.openExternalUrl(url);
+      } catch (cause) {
+        if (!("__TAURI_INTERNALS__" in window)) {
+          window.open(url, "_blank", "noopener,noreferrer");
+          return;
+        }
+        throw cause;
+      }
+    },
+    "Could not open external link",
+  );
+}
+
 function onOpenThemesFolderFromAbout() {
-  void runGuarded(
+  void runCoalesced(
     "openThemesFolder",
     () => openThemesFolder(),
     "Could not open themes folder",
@@ -611,11 +979,13 @@ function onOpenThemesFolderFromAbout() {
 }
 
 function onConfirmResetAllSettings() {
-  void runGuarded(
+  void runCoalesced(
     "resetAllSettings",
     async () => {
       await settingsCommands.resetSettings();
+      previewOverrideTheme.value = null;
       confirmingReset.value = false;
+      void refreshShortcutStatus();
     },
     "Could not reset settings",
   );
@@ -629,21 +999,71 @@ function onWindowFocus() {
 
 onMounted(async () => {
   window.addEventListener("focus", onWindowFocus);
+  window.addEventListener("keydown", onRecorderKeydown, true);
+
+  // Load dynamic app version from Tauri bundle metadata.
+  try {
+    const version = await getVersion();
+    if (version) {
+      appVersion.value = version;
+    }
+  } catch {
+    // Keep package.json version fallback in browser mode.
+  }
+
+  // Subscribe to tab navigation requests from HUD / tray.
+  try {
+    unlistenNavigate = await listen<{ tab?: string }>(
+      "settings:navigate",
+      (event) => {
+        const next = parseSettingsTab(event.payload?.tab);
+        if (next) {
+          activeTab.value = next;
+          if (next === "general") {
+            void refreshPermissions();
+          }
+        }
+      },
+    );
+  } catch {
+    // Safe fallback outside Tauri.
+  }
+
+  // Subscribe to live global shortcut registration status updates.
+  try {
+    unlistenShortcuts = await listen<ShortcutStatus>(
+      "shortcuts-status-changed",
+      (event) => {
+        shortcutStatus.value = event.payload;
+        shortcutStatusError.value = null;
+        shortcutStatusLoaded.value = true;
+      },
+    );
+  } catch {
+    // Safe fallback outside Tauri.
+  }
 
   // Load Launch at Login status independently so failures don't block Settings.
   try {
     launchAtLogin.value = await isEnabled();
     launchAtLoginReady.value = true;
+    launchAtLoginError.value = null;
   } catch (cause) {
+    launchAtLoginReady.value = false;
+    launchAtLoginError.value = formatCause(cause);
     console.error("Could not check login item status:", cause);
   }
 
-  await refreshPermissions();
+  await Promise.all([refreshPermissions(), refreshShortcutStatus()]);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("focus", onWindowFocus);
+  window.removeEventListener("keydown", onRecorderKeydown, true);
+  unlistenNavigate?.();
+  unlistenShortcuts?.();
   clearTimeout(resetPositionTimer);
+  clearTimeout(retryCaptureTimer);
 });
 </script>
 
@@ -652,7 +1072,13 @@ onBeforeUnmount(() => {
     <!-- Sticky Header & Tab Bar -->
     <header class="settings-header">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">⌘</span>
+        <img
+          src="/keytastrophe-mark.png"
+          alt=""
+          class="brand-logo"
+          width="24"
+          height="24"
+        />
         <span class="brand-name">Keytastrophe</span>
       </div>
 
@@ -679,6 +1105,41 @@ onBeforeUnmount(() => {
 
     <!-- Main Scrollable Viewport -->
     <main class="settings-main">
+      <!-- Top-level macOS Input Monitoring warning across all tabs -->
+      <div
+        v-if="showPermissionWarningBanner"
+        class="permission-banner"
+        role="alert"
+      >
+        <div class="permission-banner-copy">
+          <span class="permission-dot" aria-hidden="true">!</span>
+          <div>
+            <strong>macOS Input Monitoring permission is required</strong>
+            <span>
+              Grant access in Privacy & Security, then restart Keytastrophe to
+              capture keystrokes globally.
+            </span>
+          </div>
+        </div>
+        <div class="permission-banner-actions">
+          <AppButton
+            size="sm"
+            variant="primary"
+            @click="jumpToPermissions"
+          >
+            Fix Permissions
+          </AppButton>
+          <AppButton
+            size="sm"
+            variant="secondary"
+            :loading="isPending('requestPermissions')"
+            @click="onRequestPermissions"
+          >
+            Request Access
+          </AppButton>
+        </div>
+      </div>
+
       <!-- Dismissible Error Banner -->
       <div
         v-if="visibleBannerError"
@@ -728,14 +1189,18 @@ onBeforeUnmount(() => {
         class="tab-panel"
       >
         <ThemePreview
-          :theme="resolvedActiveTheme"
+          :theme="displayedPreviewTheme"
           :hud-size="currentSettings.hudSize"
           :hud-opacity="draftHudOpacity"
           :key-count="draftKeyCount"
           :key-label-style="currentSettings.keyLabelStyle"
           :collapse-repeats="currentSettings.collapseRepeats"
           :show-modifiers="currentSettings.showModifiers"
+          :uppercase-letters="currentSettings.uppercaseLetters"
+          :chord-grouping="currentSettings.chordGrouping"
           :platform="platform"
+          :preview-notice="previewNoticeLabel"
+          @clear-preview="previewOverrideTheme = null"
         />
 
         <ThemeGallery
@@ -747,6 +1212,7 @@ onBeforeUnmount(() => {
           :light-theme-id="currentSettings.lightThemeId"
           :dark-theme-id="currentSettings.darkThemeId"
           :theme-id="currentSettings.themeId"
+          :preview-override-id="previewOverrideTheme?.definition.id ?? null"
           :disabled="controlsDisabled"
           :sync-busy="isPending('syncThemeWithSystem')"
           :import-theme-json="importThemeJson"
@@ -757,10 +1223,11 @@ onBeforeUnmount(() => {
           @toggle-sync="onToggleSyncWithSystem"
           @select-theme="onSelectTheme"
           @assign-slot="onAssignThemeSlot"
+          @preview-theme="onPreviewThemeOverride"
+          @switch-to-manual-theme="onSwitchToManualTheme"
           @create-theme="openCreateThemeModal"
           @duplicate-theme="openDuplicateThemeModal"
           @edit-theme="openEditThemeModal"
-          @deleted-theme="onDeletedTheme"
         />
       </section>
 
@@ -780,6 +1247,8 @@ onBeforeUnmount(() => {
           :key-label-style="currentSettings.keyLabelStyle"
           :collapse-repeats="currentSettings.collapseRepeats"
           :show-modifiers="currentSettings.showModifiers"
+          :uppercase-letters="currentSettings.uppercaseLetters"
+          :chord-grouping="currentSettings.chordGrouping"
           :platform="platform"
           compact
         />
@@ -840,7 +1309,7 @@ onBeforeUnmount(() => {
                 :options="HUD_SIZE_OPTIONS"
                 label="HUD size"
                 size="sm"
-                :disabled="controlsDisabled || isPending('hudSize')"
+                :disabled="controlsDisabled"
                 @update:model-value="onChangeHudSize"
               />
             </div>
@@ -900,7 +1369,7 @@ onBeforeUnmount(() => {
                 id="hud-auto-hide"
                 :model-value="currentSettings.autoHideMs"
                 :options="AUTO_HIDE_OPTIONS"
-                :disabled="controlsDisabled || isPending('autoHideMs')"
+                :disabled="controlsDisabled"
                 label="Auto-clear inactivity duration"
                 @update:model-value="onChangeAutoHide"
               />
@@ -953,7 +1422,7 @@ onBeforeUnmount(() => {
                   :aria-label="pos.label"
                   :title="pos.label"
                   :tabindex="currentSettings.hudPosition === pos.value ? 0 : -1"
-                  :disabled="controlsDisabled || isPending('hudPosition')"
+                  :disabled="controlsDisabled"
                   @click="onSelectPosition(pos.value)"
                   @keydown="onPositionKeydown($event, index)"
                 >
@@ -974,6 +1443,20 @@ onBeforeUnmount(() => {
         aria-labelledby="tab-general"
         class="tab-panel"
       >
+        <!-- Linux Wayland notice -->
+        <div
+          v-if="permissions?.waylandSession"
+          class="wayland-card"
+          role="status"
+        >
+          <strong>Wayland session detected</strong>
+          <p>
+            Keytastrophe listens to global keystrokes over X11/XWayland. Native
+            Wayland applications may not report keystrokes until Wayland global
+            input capture is supported.
+          </p>
+        </div>
+
         <div class="settings-section">
           <h2 class="section-heading">Keystroke Capture</h2>
           <div class="settings-group">
@@ -994,6 +1477,44 @@ onBeforeUnmount(() => {
                 :busy="isPending('paused')"
                 aria-describedby="general-pause-detail"
                 @update:model-value="onTogglePaused"
+              />
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="general-chords" class="row-title">
+                  Group Shortcut Chords
+                </label>
+                <span class="row-detail">
+                  Combine held modifiers and keys into one shortcut pill (e.g.
+                  {{ platform === "macos" ? "⌘C, ⌘⇧K" : "Ctrl+C, Ctrl+Shift+K" }}).
+                </span>
+              </div>
+              <AppSwitch
+                id="general-chords"
+                :model-value="currentSettings.chordGrouping"
+                :disabled="controlsDisabled"
+                :busy="isPending('chordGrouping')"
+                @update:model-value="onToggleChordGrouping"
+              />
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="general-uppercase" class="row-title">
+                  Uppercase Letter Keycaps
+                </label>
+                <span class="row-detail">
+                  Display single-letter keycaps in uppercase (A–Z) like physical
+                  keys.
+                </span>
+              </div>
+              <AppSwitch
+                id="general-uppercase"
+                :model-value="currentSettings.uppercaseLetters"
+                :disabled="controlsDisabled"
+                :busy="isPending('uppercaseLetters')"
+                @update:model-value="onToggleUppercaseLetters"
               />
             </div>
 
@@ -1022,8 +1543,8 @@ onBeforeUnmount(() => {
                   Show Modifier Keys
                 </label>
                 <span class="row-detail">
-                  Include Shift, Command/Super, Control, and Option/Alt keycaps
-                  in the HUD.
+                  Show standalone Shift, Command/Super, Control, and Option/Alt
+                  taps in the HUD.
                 </span>
               </div>
               <AppSwitch
@@ -1045,11 +1566,197 @@ onBeforeUnmount(() => {
                 :options="LABEL_STYLE_SEGMENTS"
                 label="Key label style"
                 size="sm"
-                :disabled="controlsDisabled || isPending('keyLabelStyle')"
+                :disabled="controlsDisabled"
                 @update:model-value="onChangeKeyLabelStyle"
               />
             </div>
           </div>
+        </div>
+
+        <!-- Global Shortcuts Section -->
+        <div class="settings-section">
+          <h2 class="section-heading">Global Shortcuts</h2>
+          <div class="settings-group">
+            <div class="row">
+              <div class="row-copy">
+                <label for="general-global-shortcuts" class="row-title">
+                  Enable Global Shortcuts
+                </label>
+                <span class="row-detail">
+                  Pause capture or toggle the HUD from any app without reaching
+                  for the {{ traySurfaceName }}.
+                </span>
+              </div>
+              <AppSwitch
+                id="general-global-shortcuts"
+                :model-value="currentSettings.globalShortcutsEnabled"
+                :disabled="controlsDisabled"
+                :busy="isPending('globalShortcutsEnabled')"
+                @update:model-value="onToggleGlobalShortcuts"
+              />
+            </div>
+
+            <div class="row row--stackable">
+              <div class="row-copy">
+                <div class="perm-title-row">
+                  <span class="row-title">Pause / Resume Capture</span>
+                  <span
+                    v-if="currentSettings.globalShortcutsEnabled && currentSettings.shortcutTogglePause"
+                    class="perm-badge"
+                    :class="
+                      shortcutStatusError
+                        ? 'is-error'
+                        : !shortcutStatusLoaded && shortcutStatus === null
+                          ? 'is-neutral'
+                          : shortcutStatus?.pauseRegistered
+                            ? 'is-granted'
+                            : 'is-missing'
+                    "
+                  >
+                    {{
+                      shortcutStatusError
+                        ? "Unavailable"
+                        : !shortcutStatusLoaded && shortcutStatus === null
+                          ? "Checking…"
+                          : shortcutStatus?.pauseRegistered
+                            ? "Active"
+                            : "Unavailable"
+                    }}
+                  </span>
+                </div>
+                <span class="row-detail">
+                  Click Record and press a modifier + key combo (Esc to cancel,
+                  Backspace to clear).
+                </span>
+              </div>
+              <div class="shortcut-controls">
+                <button
+                  type="button"
+                  class="shortcut-recorder"
+                  :class="{ 'is-recording': recordingShortcut === 'pause' }"
+                  :disabled="
+                    controlsDisabled || !currentSettings.globalShortcutsEnabled
+                  "
+                  @click="toggleShortcutRecording('pause')"
+                >
+                  {{
+                    recordingShortcut === "pause"
+                      ? "Press shortcut…"
+                      : formatShortcutDisplay(currentSettings.shortcutTogglePause)
+                  }}
+                </button>
+                <AppButton
+                  size="sm"
+                  variant="ghost"
+                  :disabled="
+                    controlsDisabled ||
+                    !currentSettings.globalShortcutsEnabled ||
+                    currentSettings.shortcutTogglePause === DEFAULT_SHORTCUT_TOGGLE_PAUSE
+                  "
+                  title="Reset to default shortcut"
+                  @click="updateShortcutValue('pause', DEFAULT_SHORTCUT_TOGGLE_PAUSE)"
+                >
+                  Reset
+                </AppButton>
+                <AppButton
+                  v-if="currentSettings.shortcutTogglePause"
+                  size="sm"
+                  variant="ghost"
+                  :disabled="
+                    controlsDisabled || !currentSettings.globalShortcutsEnabled
+                  "
+                  title="Disable this shortcut"
+                  @click="updateShortcutValue('pause', '')"
+                >
+                  Clear
+                </AppButton>
+              </div>
+            </div>
+
+            <div class="row row--stackable">
+              <div class="row-copy">
+                <div class="perm-title-row">
+                  <span class="row-title">Show / Hide HUD</span>
+                  <span
+                    v-if="currentSettings.globalShortcutsEnabled && currentSettings.shortcutToggleHud"
+                    class="perm-badge"
+                    :class="
+                      shortcutStatusError
+                        ? 'is-error'
+                        : !shortcutStatusLoaded && shortcutStatus === null
+                          ? 'is-neutral'
+                          : shortcutStatus?.hudRegistered
+                            ? 'is-granted'
+                            : 'is-missing'
+                    "
+                  >
+                    {{
+                      shortcutStatusError
+                        ? "Unavailable"
+                        : !shortcutStatusLoaded && shortcutStatus === null
+                          ? "Checking…"
+                          : shortcutStatus?.hudRegistered
+                            ? "Active"
+                            : "Unavailable"
+                    }}
+                  </span>
+                </div>
+                <span class="row-detail">
+                  Quickly hide or reveal the floating overlay during demos.
+                </span>
+              </div>
+              <div class="shortcut-controls">
+                <button
+                  type="button"
+                  class="shortcut-recorder"
+                  :class="{ 'is-recording': recordingShortcut === 'hud' }"
+                  :disabled="
+                    controlsDisabled || !currentSettings.globalShortcutsEnabled
+                  "
+                  @click="toggleShortcutRecording('hud')"
+                >
+                  {{
+                    recordingShortcut === "hud"
+                      ? "Press shortcut…"
+                      : formatShortcutDisplay(currentSettings.shortcutToggleHud)
+                  }}
+                </button>
+                <AppButton
+                  size="sm"
+                  variant="ghost"
+                  :disabled="
+                    controlsDisabled ||
+                    !currentSettings.globalShortcutsEnabled ||
+                    currentSettings.shortcutToggleHud === DEFAULT_SHORTCUT_TOGGLE_HUD
+                  "
+                  title="Reset to default shortcut"
+                  @click="updateShortcutValue('hud', DEFAULT_SHORTCUT_TOGGLE_HUD)"
+                >
+                  Reset
+                </AppButton>
+                <AppButton
+                  v-if="currentSettings.shortcutToggleHud"
+                  size="sm"
+                  variant="ghost"
+                  :disabled="
+                    controlsDisabled || !currentSettings.globalShortcutsEnabled
+                  "
+                  title="Disable this shortcut"
+                  @click="updateShortcutValue('hud', '')"
+                >
+                  Clear
+                </AppButton>
+              </div>
+            </div>
+          </div>
+
+          <p
+            v-if="shortcutStatus?.error"
+            class="shortcut-warning"
+            role="alert"
+          >
+            {{ shortcutStatus.error }}
+          </p>
         </div>
 
         <div class="settings-section">
@@ -1081,6 +1788,9 @@ onBeforeUnmount(() => {
                 <span class="row-detail">
                   Start Keytastrophe automatically when you sign in.
                 </span>
+                <span v-if="launchAtLoginError" class="row-error">
+                  Unavailable right now ({{ launchAtLoginError }})
+                </span>
               </div>
               <AppSwitch
                 id="general-login"
@@ -1094,7 +1804,12 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- macOS Permissions Card -->
-        <div v-if="platform === 'macos'" class="settings-section">
+        <div
+          v-if="platform === 'macos'"
+          id="macos-permissions"
+          ref="permissionsSectionRef"
+          class="settings-section"
+        >
           <div class="section-heading-row">
             <h2 class="section-heading">macOS Permissions</h2>
             <div class="section-heading-actions">
@@ -1125,20 +1840,29 @@ onBeforeUnmount(() => {
                   <span
                     class="perm-badge"
                     :class="
-                      permissions?.inputMonitoring ? 'is-granted' : 'is-missing'
+                      permissionsError
+                        ? 'is-error'
+                        : permissions === null
+                          ? 'is-neutral'
+                          : permissions.inputMonitoring
+                            ? 'is-granted'
+                            : 'is-missing'
                     "
                   >
                     {{
-                      permissions === null
-                        ? "Checking…"
-                        : permissions.inputMonitoring
-                          ? "Granted"
-                          : "Required"
+                      permissionsError
+                        ? "Unavailable"
+                        : permissions === null
+                          ? "Checking…"
+                          : permissions.inputMonitoring
+                            ? "Granted"
+                            : "Required"
                     }}
                   </span>
                 </div>
                 <span class="row-detail">
-                  Required to observe global keystrokes across apps.
+                  Required to observe global keystrokes across apps. macOS
+                  usually requires restarting the app after toggling this switch.
                 </span>
               </div>
               <AppButton
@@ -1158,20 +1882,36 @@ onBeforeUnmount(() => {
                   <span
                     class="perm-badge"
                     :class="
-                      permissions?.accessibility ? 'is-granted' : 'is-missing'
+                      permissionsError
+                        ? 'is-error'
+                        : permissions === null
+                          ? 'is-neutral'
+                          : permissions.accessibility
+                            ? 'is-granted'
+                            : accessibilityIsRequired
+                              ? 'is-missing'
+                              : 'is-neutral'
                     "
                   >
                     {{
-                      permissions === null
-                        ? "Checking…"
-                        : permissions.accessibility
-                          ? "Granted"
-                          : "Required"
+                      permissionsError
+                        ? "Unavailable"
+                        : permissions === null
+                          ? "Checking…"
+                          : permissions.accessibility
+                            ? "Granted"
+                            : accessibilityIsRequired
+                              ? "Required"
+                              : "Optional"
                     }}
                   </span>
                 </div>
                 <span class="row-detail">
-                  Allows reliable event tap access alongside system shortcuts.
+                  {{
+                    accessibilityIsRequired
+                      ? "Required alongside Input Monitoring for global keystroke capture."
+                      : "Optional — listen-only keystroke capture only requires Input Monitoring."
+                  }}
                 </span>
               </div>
               <AppButton
@@ -1182,6 +1922,40 @@ onBeforeUnmount(() => {
               >
                 Open Settings
               </AppButton>
+            </div>
+
+            <div class="row row--stackable">
+              <div class="row-copy">
+                <span class="row-title">After granting permission</span>
+                <span class="row-detail">
+                  Retry capture live or restart Keytastrophe so macOS picks up
+                  the new privacy grant cleanly.
+                </span>
+                <span v-if="permissionsError" class="row-error">
+                  Could not check status: {{ permissionsError }}
+                </span>
+                <span v-else-if="retryCaptureNotice" class="row-status">
+                  {{ retryCaptureNotice }}
+                </span>
+              </div>
+              <div class="perm-recovery-actions">
+                <AppButton
+                  size="sm"
+                  variant="secondary"
+                  :loading="isPending('retryCapture')"
+                  @click="onRetryCaptureFromSettings"
+                >
+                  Retry Capture
+                </AppButton>
+                <AppButton
+                  size="sm"
+                  variant="primary"
+                  :loading="isPending('relaunchApp')"
+                  @click="onRelaunchApp"
+                >
+                  Restart Keytastrophe
+                </AppButton>
+              </div>
             </div>
           </div>
         </div>
@@ -1196,19 +1970,57 @@ onBeforeUnmount(() => {
         class="tab-panel"
       >
         <div class="about-hero">
-          <div class="about-emblem" aria-hidden="true">
-            <span class="emblem-cap emblem-cap--accent">⌘</span>
-            <span class="emblem-cap">K</span>
-          </div>
+          <img
+            src="/keytastrophe-mark.png"
+            alt="Keytastrophe logo"
+            class="about-logo"
+            width="52"
+            height="52"
+          />
           <div class="about-copy">
             <div class="about-title-row">
               <h2 class="about-title">Keytastrophe</h2>
-              <span class="version-pill">v{{ APP_VERSION }}</span>
+              <span class="version-pill">v{{ appVersion }}</span>
+              <span class="license-pill">MIT License</span>
             </div>
             <p class="about-subtitle">
               A minimal, themeable global keystroke visualizer built for
               demos, streams, tutorials, and keyboard craft.
             </p>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h2 class="section-heading">Open Source & Links</h2>
+          <div class="links-grid">
+            <AppButton
+              size="sm"
+              variant="secondary"
+              @click="onOpenExternalLink(GITHUB_REPO_URL)"
+            >
+              GitHub Repository
+            </AppButton>
+            <AppButton
+              size="sm"
+              variant="secondary"
+              @click="onOpenExternalLink(GITHUB_RELEASES_URL)"
+            >
+              Releases & Changelog
+            </AppButton>
+            <AppButton
+              size="sm"
+              variant="secondary"
+              @click="onOpenExternalLink(GITHUB_ISSUES_URL)"
+            >
+              Report an Issue
+            </AppButton>
+            <AppButton
+              size="sm"
+              variant="secondary"
+              @click="onOpenExternalLink(GITHUB_LICENSE_URL)"
+            >
+              MIT License
+            </AppButton>
           </div>
         </div>
 
@@ -1247,6 +2059,21 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <div v-if="themeCredits.length > 0" class="settings-section">
+          <h2 class="section-heading">Theme Credits</h2>
+          <div class="credits-card">
+            <p class="credits-intro">
+              Built-in color schemes are adapted from these open-source palettes:
+            </p>
+            <ul class="credits-list">
+              <li v-for="credit in themeCredits" :key="`${credit.label}-${credit.author}`">
+                <strong>{{ credit.label }}</strong>
+                <span>{{ credit.author }}</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+
         <div class="settings-section">
           <h2 class="section-heading">Reset</h2>
           <div class="settings-group">
@@ -1254,8 +2081,9 @@ onBeforeUnmount(() => {
               <div class="row-copy">
                 <span class="row-title">Reset All Settings</span>
                 <span class="row-detail">
-                  Restores HUD layout, capture toggles, and active theme to v1.0
-                  defaults. Your custom theme files remain untouched.
+                  Restores HUD layout, capture toggles, global shortcuts, and
+                  active theme to factory defaults. Your custom theme files
+                  remain untouched.
                 </span>
               </div>
 
@@ -1305,6 +2133,9 @@ onBeforeUnmount(() => {
       :key-label-style="currentSettings.keyLabelStyle"
       :collapse-repeats="currentSettings.collapseRepeats"
       :show-modifiers="currentSettings.showModifiers"
+      :uppercase-letters="currentSettings.uppercaseLetters"
+      :chord-grouping="currentSettings.chordGrouping"
+      :platform="platform"
       :save-custom-theme="saveCustomTheme"
       :export-theme-json="exportThemeJson"
       @close="editorOpen = false"
@@ -1351,16 +2182,12 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-.brand-mark {
-  display: grid;
-  place-items: center;
+.brand-logo {
+  display: block;
   width: 24px;
   height: 24px;
-  border-radius: 7px;
-  background: var(--st-ui-accent);
-  color: var(--st-ui-accent-fg);
-  font-size: 13px;
-  font-weight: 700;
+  border-radius: 6px;
+  object-fit: cover;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
 }
 
@@ -1434,7 +2261,59 @@ onBeforeUnmount(() => {
   gap: 18px;
 }
 
-/* ── Error & Loading Banners ────────────────────────────────────────── */
+/* ── Permission, Error & Loading Banners ────────────────────────────── */
+
+.permission-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 11px 13px;
+  border: 1px solid color-mix(in srgb, var(--st-ui-warning) 50%, var(--st-ui-border));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--st-ui-warning) 13%, transparent);
+  font-size: 12px;
+}
+
+.permission-banner-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.permission-banner-copy div {
+  display: grid;
+  gap: 2px;
+}
+
+.permission-banner-copy span {
+  font-size: 11.5px;
+  color: var(--st-ui-fg-muted);
+}
+
+.permission-dot {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: var(--st-ui-warning);
+  color: #11111b;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.permission-banner-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
 
 .error-banner {
   display: flex;
@@ -1503,6 +2382,23 @@ onBeforeUnmount(() => {
   background: var(--st-ui-surface);
   color: var(--st-ui-fg-muted);
   font-size: 12px;
+}
+
+.wayland-card {
+  display: grid;
+  gap: 4px;
+  padding: 11px 13px;
+  border: 1px solid color-mix(in srgb, var(--st-ui-warning) 44%, var(--st-ui-border));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--st-ui-warning) 10%, transparent);
+  font-size: 12px;
+}
+
+.wayland-card p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--st-ui-fg-muted);
 }
 
 /* ── Grouped Settings Rows ──────────────────────────────────────────── */
@@ -1582,6 +2478,66 @@ onBeforeUnmount(() => {
   font-size: 11.5px;
   line-height: 1.4;
   color: var(--st-ui-fg-muted);
+}
+
+.row-error {
+  font-size: 11px;
+  color: var(--st-ui-danger);
+}
+
+.row-status {
+  font-size: 11px;
+  color: var(--st-ui-success);
+}
+
+/* ── Global Shortcuts Recorder ──────────────────────────────────────── */
+
+.shortcut-controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+}
+
+.shortcut-recorder {
+  min-width: 116px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--st-ui-control-border);
+  border-radius: 7px;
+  background: var(--st-ui-control-bg);
+  color: var(--st-ui-control-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.shortcut-recorder:hover:not(:disabled) {
+  background: var(--st-ui-control-bg-hover);
+}
+
+.shortcut-recorder.is-recording {
+  border-color: var(--st-ui-accent);
+  background: color-mix(in srgb, var(--st-ui-accent) 16%, var(--st-ui-control-bg));
+  color: var(--st-ui-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-ui-accent) 28%, transparent);
+}
+
+.shortcut-recorder:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.shortcut-warning {
+  margin: 0;
+  padding: 0 4px;
+  font-size: 11.5px;
+  color: var(--st-ui-warning);
 }
 
 /* ── Screen Anchor 6-Position Grid ──────────────────────────────────── */
@@ -1739,6 +2695,24 @@ onBeforeUnmount(() => {
   color: var(--st-ui-warning);
 }
 
+.perm-badge.is-neutral {
+  background: var(--st-ui-surface-hover);
+  color: var(--st-ui-fg-muted);
+}
+
+.perm-badge.is-error {
+  background: color-mix(in srgb, var(--st-ui-danger) 16%, transparent);
+  color: var(--st-ui-danger);
+}
+
+.perm-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
 /* ── About ──────────────────────────────────────────────────────────── */
 
 .about-hero {
@@ -1751,34 +2725,14 @@ onBeforeUnmount(() => {
   background: var(--st-ui-surface);
 }
 
-.about-emblem {
-  display: inline-flex;
+.about-logo {
+  display: block;
   flex: none;
-  align-items: center;
-  gap: 5px;
-  padding: 9px;
-  border: 1px solid var(--st-ui-border);
-  border-radius: 12px;
-  background: var(--st-ui-window-bg);
-}
-
-.emblem-cap {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--st-ui-control-border);
-  border-radius: 7px;
-  background: var(--st-ui-control-bg);
-  color: var(--st-ui-fg);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.emblem-cap--accent {
-  border-color: transparent;
-  background: var(--st-ui-accent);
-  color: var(--st-ui-accent-fg);
+  width: 52px;
+  height: 52px;
+  border-radius: 13px;
+  object-fit: cover;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
 }
 
 .about-copy {
@@ -1788,6 +2742,7 @@ onBeforeUnmount(() => {
 
 .about-title-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -1812,11 +2767,29 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
+.license-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--st-ui-surface-hover);
+  color: var(--st-ui-fg-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .about-subtitle {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.45;
   color: var(--st-ui-fg-muted);
+}
+
+.links-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .privacy-card {
@@ -1846,6 +2819,53 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.5;
   color: var(--st-ui-fg-muted);
+}
+
+.credits-card {
+  display: grid;
+  gap: 10px;
+  padding: 13px 14px;
+  border: 1px solid var(--st-ui-border);
+  border-radius: 12px;
+  background: var(--st-ui-surface);
+}
+
+.credits-intro {
+  margin: 0;
+  font-size: 12px;
+  color: var(--st-ui-fg-muted);
+}
+
+.credits-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 6px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.credits-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--st-ui-window-bg);
+  border: 1px solid var(--st-ui-border);
+  font-size: 11.5px;
+}
+
+.credits-list strong {
+  font-weight: 600;
+  color: var(--st-ui-fg);
+}
+
+.credits-list span {
+  font-size: 11px;
+  color: var(--st-ui-fg-muted);
+  text-align: right;
 }
 
 .path-code {

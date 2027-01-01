@@ -1,8 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  formatChord,
   formatKey,
   isModifierRawKey,
+  normalizeModifierList,
   type KeyLabelStyle,
   type Platform,
 } from "./keycaps";
@@ -392,5 +394,59 @@ describe("formatKey — function keys F1–F20, system keys, aliases, and charac
       ariaLabel: "MediaPlay",
       isModifier: false,
     });
+  });
+
+  it("respects uppercaseLetters option and renders multi-codepoint emoji as single symbols", () => {
+    assert.equal(
+      formatKey("a", { platform: "macos", uppercaseLetters: true }).label,
+      "A",
+    );
+    assert.equal(
+      formatKey("ö", { platform: "macos", uppercaseLetters: true }).label,
+      "Ö",
+    );
+    assert.equal(
+      formatKey("a", { platform: "macos", uppercaseLetters: false }).label,
+      "a",
+    );
+    // Multi-codepoint graphemes (variation selector, regional flag, ZWJ) stay symbol-sized
+    assert.equal(formatKey("❤️", { platform: "macos" }).kind, "symbol");
+    assert.equal(formatKey("🇺🇸", { platform: "macos" }).kind, "symbol");
+    assert.equal(formatKey("👨‍👩‍👧‍👦", { platform: "macos" }).kind, "symbol");
+  });
+
+  it("orders and formats shortcut chords cleanly across platforms and styles", () => {
+    assert.deepEqual(
+      normalizeModifierList(["Command", "Shift", "Control", "Option", "Alt"]),
+      ["Control", "Option", "Shift", "Command"],
+    );
+
+    const macChord = formatChord("k", ["Command", "Shift"], {
+      platform: "macos",
+      labelStyle: "auto",
+      uppercaseLetters: true,
+    });
+    assert.deepEqual(
+      macChord.modifiers.map((m) => m.label),
+      ["⇧", "⌘"],
+    );
+    assert.equal(macChord.main.label, "K");
+    assert.equal(macChord.separator, "");
+    assert.equal(macChord.ariaLabel, "Shift + Command + K");
+    assert.equal(macChord.isWordLike, false);
+
+    const winChord = formatChord("c", ["Control", "Shift"], {
+      platform: "windows",
+      labelStyle: "auto",
+      uppercaseLetters: true,
+    });
+    assert.deepEqual(
+      winChord.modifiers.map((m) => m.label),
+      ["Ctrl", "Shift"],
+    );
+    assert.equal(winChord.main.label, "C");
+    assert.equal(winChord.separator, "+");
+    assert.equal(winChord.ariaLabel, "Control + Shift + C");
+    assert.equal(winChord.isWordLike, true);
   });
 });

@@ -3,7 +3,28 @@
   "private": true,
   "version": "1.0.0",
   "description": "A global keystroke visualizer",
+  "author": "Keytastrophe contributors",
   "license": "MIT",
+  "homepage": "https://github.com/livghit/Keytastrophe#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/livghit/Keytastrophe.git"
+  },
+  "bugs": {
+    "url": "https://github.com/livghit/Keytastrophe/issues"
+  },
+  "keywords": [
+    "keystroke-visualizer",
+    "keycaster",
+    "keyboard",
+    "overlay",
+    "hud",
+    "tauri",
+    "vue",
+    "macos",
+    "streaming",
+    "themes"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite",

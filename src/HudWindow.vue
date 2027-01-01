@@ -10,7 +10,7 @@ import {
   type KeyLabelStyle,
 } from "./composables/useSettings";
 import { useTheme } from "./composables/useTheme";
-import { formatKey, type Platform } from "./keycaps";
+import { formatChord, formatKey, type Platform } from "./keycaps";
 
 const { settings } = useSettingsState();
 useTheme({ settings, syncNativeSurface: true });
@@ -48,15 +48,26 @@ const showModifiers = computed(
 const keyLabelStyle = computed<KeyLabelStyle>(
   () => settings.value?.keyLabelStyle ?? DEFAULT_SETTINGS.keyLabelStyle,
 );
+const uppercaseLetters = computed(
+  () => settings.value?.uppercaseLetters ?? DEFAULT_SETTINGS.uppercaseLetters,
+);
+const chordGrouping = computed(
+  () => settings.value?.chordGrouping ?? DEFAULT_SETTINGS.chordGrouping,
+);
 
-const { keys, status, error, clear, retry } = useKeystrokeStream({
-  maxKeys,
-  autoHideMs,
-  collapseRepeats,
-  showModifiers,
-});
+const { keys, status, error, secureInputActive, clear, retry } =
+  useKeystrokeStream({
+    maxKeys,
+    autoHideMs,
+    collapseRepeats,
+    showModifiers,
+    chordGrouping,
+  });
 
-const appWindow = getCurrentWindow();
+const effectiveClickThrough = computed(
+  () => clickThrough.value && status.value !== "error",
+);
+
 const retrying = ref(false);
 
 // Pausing wipes what's on screen, so nothing typed before stays visible.
@@ -68,12 +79,40 @@ watch(paused, (isPaused) => {
 
 const keycaps = computed(() => {
   const total = keys.value.length;
-  const currentStyle = keyLabelStyle.value;
+  const formatOptions = {
+    platform,
+    labelStyle: keyLabelStyle.value,
+    uppercaseLetters: uppercaseLetters.value,
+  };
+
   return keys.value.map((key, index) => {
-    const formatted = formatKey(key.raw, {
-      platform,
-      labelStyle: currentStyle,
-    });
+    const age = total - 1 - index;
+
+    if (key.modifiers.length > 0) {
+      const chord = formatChord(key.raw, key.modifiers, formatOptions);
+      const spokenLabel =
+        key.count > 1
+          ? `${chord.ariaLabel}, ${key.count} times`
+          : chord.ariaLabel;
+
+      return {
+        id: key.id,
+        raw: key.raw,
+        count: key.count,
+        pulse: key.pulse,
+        age,
+        isChord: true,
+        chordModifiers: chord.modifiers,
+        chordSeparator: chord.separator,
+        label: chord.main.label,
+        kind: chord.isWordLike ? ("word" as const) : ("symbol" as const),
+        category: chord.main.category,
+        wide: false,
+        spokenLabel,
+      };
+    }
+
+    const formatted = formatKey(key.raw, formatOptions);
     const spokenLabel =
       key.count > 1
         ? `${formatted.ariaLabel}, ${key.count} times`
@@ -84,11 +123,15 @@ const keycaps = computed(() => {
       raw: key.raw,
       count: key.count,
       pulse: key.pulse,
-      // 0 for the newest key; older keys fade smoothly to the opacity floor.
-      age: total - 1 - index,
+      age,
+      isChord: false,
+      chordModifiers: [],
+      chordSeparator: "",
+      label: formatted.label,
+      kind: formatted.kind,
+      category: formatted.category,
       wide: (key.raw === "Space" || key.raw === " ") && formatted.kind === "word",
       spokenLabel,
-      ...formatted,
     };
   });
 });
@@ -100,10 +143,14 @@ const fullErrorMessage = computed(
 const conciseErrorMessage = computed(() => {
   const raw = fullErrorMessage.value;
   if (/accessibility|input monitoring|event tap/i.test(raw)) {
-    return "Grant keyboard permissions to capture keys.";
+    return "Grant Input Monitoring in Settings, then restart.";
   }
   return raw;
 });
+
+const showSecureInputState = computed(
+  () => status.value !== "error" && !paused.value && secureInputActive.value,
+);
 
 const idleMessage = computed(() => {
   if (paused.value) {
@@ -182,21 +229,29 @@ watch(
   { flush: "post" },
 );
 
-watch([keycaps, hudSize], () => updateOverflow(), { flush: "post" });
+watch([keycaps, hudSize, effectiveClickThrough], () => updateOverflow(), {
+  flush: "post",
+});
 
 /** The whole HUD is a drag handle, except interactive buttons or when locked. */
 function startDrag(event: PointerEvent): void {
   if (
-    clickThrough.value ||
+    effectiveClickThrough.value ||
     event.button !== 0 ||
     (event.target as Element | null)?.closest("button, [role='button']")
   ) {
     return;
   }
 
-  appWindow.startDragging().catch((cause) => {
-    console.error("Could not start dragging the window:", cause);
-  });
+  try {
+    getCurrentWindow()
+      .startDragging()
+      .catch((cause) => {
+        console.error("Could not start dragging the window:", cause);
+      });
+  } catch {
+    // Ignore outside Tauri runtime.
+  }
 }
 
 function hide(): void {
@@ -218,7 +273,7 @@ async function onRetry(): Promise<void> {
 }
 
 function onOpenSettings(): void {
-  settingsCommands.openSettingsWindow().catch((cause) => {
+  settingsCommands.openSettingsWindow("general").catch((cause) => {
     console.error("Could not open settings window:", cause);
   });
 }
@@ -242,15 +297,14 @@ function pinLeavingKeycap(el: Element): void {
     :class="{
       'hud--focused': isFocused,
       'hud--error': status === 'error',
-      'hud--click-through': clickThrough,
+      'hud--click-through': effectiveClickThrough,
     }"
     :data-hud-size="hudSize"
     :style="{ opacity: hudOpacity }"
     @pointerdown="startDrag"
   >
-    <div class="hide-slot" :aria-hidden="clickThrough ? 'true' : undefined">
+    <div v-if="!effectiveClickThrough" class="hide-slot">
       <button
-        v-if="!clickThrough"
         class="hide"
         type="button"
         :aria-label="hideLabel"
@@ -301,6 +355,7 @@ function pinLeavingKeycap(el: Element): void {
 
     <template v-else>
       <section
+        v-if="!showSecureInputState"
         ref="keysContainerRef"
         class="keys"
         :class="{ 'keys--overflowing': isOverflowing }"
@@ -321,6 +376,7 @@ function pinLeavingKeycap(el: Element): void {
               `keycap--${cap.kind}`,
               `keycap--${cap.category}`,
               {
+                'keycap--chord': cap.isChord,
                 'keycap--latest': cap.age === 0,
                 'keycap--wide': cap.wide,
               },
@@ -329,6 +385,23 @@ function pinLeavingKeycap(el: Element): void {
             :title="cap.spokenLabel"
           >
             <span
+              v-if="cap.isChord"
+              class="keycap-chord"
+              aria-hidden="true"
+            >
+              <template
+                v-for="(mod, mIdx) in cap.chordModifiers"
+                :key="`${cap.id}-m-${mIdx}`"
+              >
+                <span class="chord-mod">{{ mod.label }}</span>
+                <span v-if="cap.chordSeparator" class="chord-sep">{{
+                  cap.chordSeparator
+                }}</span>
+              </template>
+              <span class="chord-main">{{ cap.label }}</span>
+            </span>
+            <span
+              v-else
               class="keycap-text"
               :aria-hidden="cap.label !== cap.spokenLabel ? 'true' : undefined"
               >{{ cap.label }}</span
@@ -341,7 +414,7 @@ function pinLeavingKeycap(el: Element): void {
               >×{{ cap.count }}</span
             >
             <span
-              v-if="cap.label !== cap.spokenLabel"
+              v-if="cap.isChord || cap.label !== cap.spokenLabel"
               class="visually-hidden"
               >{{ cap.spokenLabel }}</span
             >
@@ -350,7 +423,36 @@ function pinLeavingKeycap(el: Element): void {
       </section>
 
       <Transition name="fade">
-        <p v-if="keycaps.length === 0" class="message">{{ idleMessage }}</p>
+        <div
+          v-if="showSecureInputState"
+          class="message message--secure"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="secure-pill">
+            <svg viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <rect
+                x="2.5"
+                y="6.2"
+                width="9"
+                height="6.3"
+                rx="1.6"
+                stroke="currentColor"
+                stroke-width="1.35"
+              />
+              <path
+                d="M4.5 6.2V4.5a2.5 2.5 0 0 1 5 0v1.7"
+                stroke="currentColor"
+                stroke-width="1.35"
+                stroke-linecap="round"
+              />
+            </svg>
+            <span>Paused — Secure Input</span>
+          </span>
+        </div>
+        <p v-else-if="keycaps.length === 0" class="message">
+          {{ idleMessage }}
+        </p>
       </Transition>
     </template>
   </main>
@@ -369,6 +471,7 @@ function pinLeavingKeycap(el: Element): void {
   --keycap-word-size: 13px;
   --keycap-pad-x: 12px;
   --keycap-max-width: 128px;
+  --keycap-chord-max-width: 210px;
   --keycap-wide-min: 82px;
   --badge-height: 18px;
   --badge-font-size: 10.5px;
@@ -400,6 +503,7 @@ function pinLeavingKeycap(el: Element): void {
   --keycap-word-size: 11px;
   --keycap-pad-x: 9px;
   --keycap-max-width: 104px;
+  --keycap-chord-max-width: 172px;
   --keycap-wide-min: 68px;
   --badge-height: 16px;
   --badge-font-size: 10px;
@@ -415,6 +519,7 @@ function pinLeavingKeycap(el: Element): void {
   --keycap-word-size: 13px;
   --keycap-pad-x: 12px;
   --keycap-max-width: 128px;
+  --keycap-chord-max-width: 210px;
   --keycap-wide-min: 82px;
   --badge-height: 18px;
   --badge-font-size: 10.5px;
@@ -430,6 +535,7 @@ function pinLeavingKeycap(el: Element): void {
   --keycap-word-size: 15px;
   --keycap-pad-x: 14px;
   --keycap-max-width: 152px;
+  --keycap-chord-max-width: 248px;
   --keycap-wide-min: 98px;
   --badge-height: 20px;
   --badge-font-size: 11.5px;
@@ -628,6 +734,14 @@ function pinLeavingKeycap(el: Element): void {
   font-variant-numeric: tabular-nums;
 }
 
+.keycap--chord {
+  --cap-border: var(--st-key-mod-border);
+  --cap-highlight: var(--st-key-mod-highlight);
+  max-width: var(--keycap-chord-max-width);
+  background: color-mix(in srgb, var(--st-key-mod-bg) 52%, var(--st-key-bg));
+  color: var(--st-key-fg);
+}
+
 .keycap--latest {
   box-shadow:
     inset 0 0 0 1px var(--st-key-latest-border),
@@ -649,6 +763,27 @@ function pinLeavingKeycap(el: Element): void {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.keycap-chord {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.chord-mod {
+  color: var(--st-key-mod-fg);
+}
+
+.chord-sep {
+  opacity: 0.52;
+  font-size: 0.82em;
+}
+
+.chord-main {
+  color: var(--st-key-fg);
 }
 
 /* ── Repeat count pill (×N) ───────────────────────────────────────────── */
@@ -717,7 +852,7 @@ function pinLeavingKeycap(el: Element): void {
   transform: translateX(-6px) scale(0.9);
 }
 
-/* ── Idle message ─────────────────────────────────────────────────────── */
+/* ── Idle & Secure Input messages ─────────────────────────────────────── */
 
 .message {
   position: absolute;
@@ -731,6 +866,31 @@ function pinLeavingKeycap(el: Element): void {
   font-size: 13px;
   font-weight: 500;
   pointer-events: none;
+}
+
+.hud--click-through .message {
+  padding-inline: var(--hud-pad-x);
+}
+
+.secure-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--st-hud-control-bg);
+  box-shadow: inset 0 0 0 1px var(--st-hud-control-border);
+  color: var(--st-key-fg);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.secure-pill svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--st-key-mod-fg);
 }
 
 .fade-enter-active,

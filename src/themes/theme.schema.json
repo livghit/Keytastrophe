@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://raw.githubusercontent.com/livghit/Keytastrophe/main/src/themes/theme.schema.json",
+  "$id": "https://raw.githubusercontent.com/livghit/Keytastrophe/master/src/themes/theme.schema.json",
   "title": "Keytastrophe Theme",
   "description": "Single-file JSON theme schema (v1) for Keytastrophe built-in and custom user themes.",
   "type": "object",

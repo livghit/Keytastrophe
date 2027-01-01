@@ -18,8 +18,21 @@ function detectPlatform(): PlatformName {
   return "linux";
 }
 
-// Both windows load this page; the window label picks what to render.
-const isSettings = getCurrentWindow().label === "settings";
+function isSettingsWindow(): boolean {
+  try {
+    if ("__TAURI_INTERNALS__" in window) {
+      return getCurrentWindow().label === "settings";
+    }
+  } catch {
+    // Fall back to query parameters when running in a standard browser preview.
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  return params.get("window") === "settings" || params.has("tab");
+}
+
+// Both windows load this page; the window label (or browser preview query) picks what to render.
+const isSettings = isSettingsWindow();
 const root = document.documentElement;
 
 root.dataset.window = isSettings ? "settings" : "hud";

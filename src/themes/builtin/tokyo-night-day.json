@@ -12,8 +12,8 @@
   "palette": {
     "bg": "#e1e2e7",
     "surface": "#f5f6fa",
-    "fg": "#3760bf",
-    "fgMuted": "#6172b0",
+    "fg": "#294999",
+    "fgMuted": "#45558c",
     "accent": "#2e7de9",
     "accentSecondary": "#9854f1",
     "border": "rgba(55, 96, 191, 0.18)",
@@ -38,13 +38,13 @@
     "shadow": "0 2px 0 #c4c8da, 0 3px 6px rgba(55, 96, 191, 0.10)",
     "modifier": {
       "bg": "rgba(46, 125, 233, 0.13)",
-      "fg": "#1e66d0",
+      "fg": "#1551ad",
       "border": "rgba(46, 125, 233, 0.34)",
       "highlight": "rgba(255, 255, 255, 0.82)"
     },
     "action": {
       "bg": "rgba(152, 84, 241, 0.12)",
-      "fg": "#7847bd",
+      "fg": "#6434ab",
       "border": "rgba(152, 84, 241, 0.32)",
       "highlight": "rgba(255, 255, 255, 0.82)"
     },
@@ -53,7 +53,7 @@
       "glow": "0 0 10px rgba(46, 125, 233, 0.18)"
     },
     "badge": {
-      "bg": "#2e7de9",
+      "bg": "#1f63c7",
       "fg": "#ffffff",
       "border": "transparent"
     }
@@ -64,7 +64,7 @@
     "surfaceHover": "#d5d8e2",
     "border": "rgba(55, 96, 191, 0.14)",
     "separator": "rgba(55, 96, 191, 0.10)",
-    "accent": "#2e7de9",
+    "accent": "#1f63c7",
     "accentFg": "#ffffff",
     "controlBg": "#f5f6fa",
     "controlBgHover": "#ffffff",

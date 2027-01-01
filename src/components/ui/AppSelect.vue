@@ -130,6 +130,11 @@ function onChange(event: Event) {
   cursor: not-allowed;
 }
 
+.app-select option {
+  background-color: var(--st-ui-window-bg);
+  color: var(--st-ui-fg);
+}
+
 .app-select-chevron {
   position: absolute;
   right: 8px;

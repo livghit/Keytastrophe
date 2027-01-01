@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import type {
   HudSize,
   KeyLabelStyle,
+  PlatformName,
 } from "../composables/useSettings";
 import type { ThemeMutationResult } from "../composables/useTheme";
 import {
@@ -15,7 +16,10 @@ import {
   type ThemeAppearance,
   type ThemeDefinition,
   type ThemeEntry,
+  type ThemeHudOverrides,
+  type ThemeKeycapOverrides,
   type ThemePalette,
+  type ThemeUiOverrides,
 } from "../themes/schema";
 import ThemePreview from "./ThemePreview.vue";
 import AppButton from "./ui/AppButton.vue";
@@ -35,6 +39,9 @@ interface Props {
   keyLabelStyle?: KeyLabelStyle;
   collapseRepeats?: boolean;
   showModifiers?: boolean;
+  uppercaseLetters?: boolean;
+  chordGrouping?: boolean;
+  platform?: PlatformName;
   saveCustomTheme: (
     themeOrJson: ThemeDefinition | string,
   ) => Promise<ThemeMutationResult>;
@@ -48,6 +55,8 @@ const props = withDefaults(defineProps<Props>(), {
   keyLabelStyle: "auto",
   collapseRepeats: true,
   showModifiers: true,
+  uppercaseLetters: true,
+  chordGrouping: true,
 });
 
 const emit = defineEmits<{
@@ -86,9 +95,16 @@ const PALETTE_FIELDS: readonly {
   { key: "danger", label: "Danger", hint: "Alerts & errors" },
 ];
 
+interface OverridesSnapshot {
+  hud?: ThemeHudOverrides;
+  keycap?: ThemeKeycapOverrides;
+  ui?: ThemeUiOverrides;
+}
+
 const editorTab = ref<EditorTab>("visual");
 const draft = ref<ThemeDefinition>(createMinimalThemeTemplate());
 const rawJson = ref<string>("");
+const initialSerializedJson = ref<string>("");
 const idManuallyEdited = ref(false);
 const lastValidResolved = ref<ResolvedTheme>(
   resolveTheme(createMinimalThemeTemplate()),
@@ -97,9 +113,16 @@ const isSaving = ref(false);
 const saveMode = ref<"save" | "apply" | null>(null);
 const saveErrors = ref<string[]>([]);
 const copiedFeedback = ref(false);
+const exportFeedback = ref<{ kind: "success" | "error"; text: string } | null>(
+  null,
+);
+const confirmingDiscard = ref(false);
+const overridesUndoSnapshot = ref<OverridesSnapshot | null>(null);
+const editedPaletteWhileMasked = ref(false);
 const modalPanelRef = ref<HTMLElement | null>(null);
 const isEditMode = computed(() => props.mode === "edit");
 let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+let exportTimer: ReturnType<typeof setTimeout> | undefined;
 let previouslyFocusedElement: HTMLElement | null = null;
 
 const FOCUSABLE_SELECTOR = [
@@ -144,6 +167,10 @@ function serializeDraft(def: ThemeDefinition): string {
 
 function initEditor() {
   saveErrors.value = [];
+  exportFeedback.value = null;
+  confirmingDiscard.value = false;
+  overridesUndoSnapshot.value = null;
+  editedPaletteWhileMasked.value = false;
   editorTab.value = "visual";
 
   let seed: ThemeDefinition;
@@ -168,7 +195,9 @@ function initEditor() {
   }
 
   draft.value = seed;
-  rawJson.value = serializeDraft(seed);
+  const serialized = serializeDraft(seed);
+  rawJson.value = serialized;
+  initialSerializedJson.value = serialized;
 
   const check = validateTheme(seed);
   if (check.ok) {
@@ -202,6 +231,10 @@ watch(
     }
   },
   { immediate: true },
+);
+
+const isDirty = computed(
+  () => rawJson.value !== initialSerializedJson.value,
 );
 
 const jsonEvaluation = computed<{
@@ -283,22 +316,33 @@ const hasAdvancedOverrides = computed(() => {
   return hasExtraHud || hasKeycap || hasUi;
 });
 
+const visualLockedByInvalidJson = computed(() => !jsonEvaluation.value.ok);
+
 function syncJsonFromDraft() {
+  rawJson.value = serializeDraft(draft.value);
+  saveErrors.value = [];
+  confirmingDiscard.value = false;
+}
+
+function revertInvalidJsonToDraft() {
   rawJson.value = serializeDraft(draft.value);
   saveErrors.value = [];
 }
 
 function onNameInput(event: Event) {
+  if (visualLockedByInvalidJson.value) {
+    return;
+  }
   const value = (event.target as HTMLInputElement).value;
   draft.value.name = value;
   if (props.mode === "create" && !idManuallyEdited.value) {
-    draft.value.id = slugifyName(value);
+    draft.value.id = makeUniqueSlug(value);
   }
   syncJsonFromDraft();
 }
 
 function onIdInput(event: Event) {
-  if (isEditMode.value) {
+  if (isEditMode.value || visualLockedByInvalidJson.value) {
     return;
   }
   idManuallyEdited.value = true;
@@ -307,6 +351,9 @@ function onIdInput(event: Event) {
 }
 
 function onAuthorInput(event: Event) {
+  if (visualLockedByInvalidJson.value) {
+    return;
+  }
   const value = (event.target as HTMLInputElement).value;
   if (value.trim().length === 0) {
     delete draft.value.author;
@@ -317,11 +364,17 @@ function onAuthorInput(event: Event) {
 }
 
 function onAppearanceChange(value: ThemeAppearance) {
+  if (visualLockedByInvalidJson.value) {
+    return;
+  }
   draft.value.appearance = value;
   syncJsonFromDraft();
 }
 
 function onSurfaceModeChange(value: HudSurfaceMode) {
+  if (visualLockedByInvalidJson.value) {
+    return;
+  }
   draft.value.hud = {
     ...(draft.value.hud ?? {}),
     surfaceMode: value,
@@ -330,21 +383,156 @@ function onSurfaceModeChange(value: HudSurfaceMode) {
 }
 
 function onPaletteInput(key: keyof ThemePalette, value: string) {
+  if (visualLockedByInvalidJson.value) {
+    return;
+  }
   draft.value.palette[key] = value;
+  if (hasAdvancedOverrides.value) {
+    editedPaletteWhileMasked.value = true;
+  }
   syncJsonFromDraft();
 }
 
+function parseColorRgba(
+  value: string,
+): { r: number; g: number; b: number; a: number } | null {
+  const s = value.trim();
+  if (/^#[0-9a-f]{6}$/i.test(s)) {
+    return {
+      r: parseInt(s.slice(1, 3), 16),
+      g: parseInt(s.slice(3, 5), 16),
+      b: parseInt(s.slice(5, 7), 16),
+      a: 1,
+    };
+  }
+  if (/^#[0-9a-f]{8}$/i.test(s)) {
+    return {
+      r: parseInt(s.slice(1, 3), 16),
+      g: parseInt(s.slice(3, 5), 16),
+      b: parseInt(s.slice(5, 7), 16),
+      a: parseInt(s.slice(7, 9), 16) / 255,
+    };
+  }
+  if (/^#[0-9a-f]{3,4}$/i.test(s)) {
+    return {
+      r: parseInt(s[1] + s[1], 16),
+      g: parseInt(s[2] + s[2], 16),
+      b: parseInt(s[3] + s[3], 16),
+      a: s.length === 5 ? parseInt(s[4] + s[4], 16) / 255 : 1,
+    };
+  }
+  const match = s.match(
+    /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i,
+  );
+  if (match) {
+    let alpha = 1;
+    if (match[4] !== undefined) {
+      alpha = match[4].endsWith("%")
+        ? Number(match[4].slice(0, -1)) / 100
+        : Number(match[4]);
+    }
+    if (!Number.isFinite(alpha)) {
+      alpha = 1;
+    }
+    return {
+      r: Math.max(0, Math.min(255, Math.round(Number(match[1])))),
+      g: Math.max(0, Math.min(255, Math.round(Number(match[2])))),
+      b: Math.max(0, Math.min(255, Math.round(Number(match[3])))),
+      a: Math.max(0, Math.min(1, alpha)),
+    };
+  }
+  return null;
+}
+
+function colorAlphaPercent(value: string): number {
+  const parsed = parseColorRgba(value);
+  return parsed ? Math.round(parsed.a * 100) : 100;
+}
+
+function formatHexOrRgba(r: number, g: number, b: number, alpha: number): string {
+  const clampedAlpha = Math.max(0, Math.min(1, alpha));
+  if (clampedAlpha >= 0.995) {
+    return `#${[r, g, b]
+      .map((n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0"))
+      .join("")}`;
+  }
+  return `rgba(${r}, ${g}, ${b}, ${Number(clampedAlpha.toFixed(2))})`;
+}
+
+/** Preserves existing alpha channel when picking a color with `<input type="color">`. */
+function onColorPickerInput(key: keyof ThemePalette, hexValue: string) {
+  const current = parseColorRgba(draft.value.palette[key]);
+  const nextRgb = parseColorRgba(hexValue);
+  if (!nextRgb) {
+    onPaletteInput(key, hexValue);
+    return;
+  }
+  const alpha = current ? current.a : 1;
+  onPaletteInput(key, formatHexOrRgba(nextRgb.r, nextRgb.g, nextRgb.b, alpha));
+}
+
+function onAlphaSliderInput(key: keyof ThemePalette, percent: number) {
+  const current = parseColorRgba(draft.value.palette[key]);
+  if (!current) {
+    return;
+  }
+  onPaletteInput(
+    key,
+    formatHexOrRgba(current.r, current.g, current.b, percent / 100),
+  );
+}
+
+function showsAlphaSlider(key: keyof ThemePalette): boolean {
+  const raw = draft.value.palette[key];
+  const parsed = parseColorRgba(raw);
+  return parsed !== null && (parsed.a < 1 || key === "border" || key === "surface");
+}
+
 function clearAdvancedOverrides() {
+  if (visualLockedByInvalidJson.value) {
+    return;
+  }
+  overridesUndoSnapshot.value = {
+    hud: draft.value.hud ? deepClone(draft.value.hud) : undefined,
+    keycap: draft.value.keycap ? deepClone(draft.value.keycap) : undefined,
+    ui: draft.value.ui ? deepClone(draft.value.ui) : undefined,
+  };
   const mode = surfaceMode.value;
   draft.value.hud = { surfaceMode: mode };
   delete draft.value.keycap;
   delete draft.value.ui;
+  editedPaletteWhileMasked.value = false;
+  syncJsonFromDraft();
+}
+
+function restoreAdvancedOverrides() {
+  if (!overridesUndoSnapshot.value || visualLockedByInvalidJson.value) {
+    return;
+  }
+  const snap = overridesUndoSnapshot.value;
+  if (snap.hud) {
+    draft.value.hud = deepClone(snap.hud);
+  } else {
+    delete draft.value.hud;
+  }
+  if (snap.keycap) {
+    draft.value.keycap = deepClone(snap.keycap);
+  } else {
+    delete draft.value.keycap;
+  }
+  if (snap.ui) {
+    draft.value.ui = deepClone(snap.ui);
+  } else {
+    delete draft.value.ui;
+  }
+  overridesUndoSnapshot.value = null;
   syncJsonFromDraft();
 }
 
 function onRawJsonInput(event: Event) {
   rawJson.value = (event.target as HTMLTextAreaElement).value;
   saveErrors.value = [];
+  confirmingDiscard.value = false;
 
   try {
     const parsed = JSON.parse(rawJson.value);
@@ -384,6 +572,8 @@ function onResetMinimalTemplate() {
     appearance: draft.value.appearance,
     hud: { surfaceMode: surfaceMode.value },
   });
+  overridesUndoSnapshot.value = null;
+  editedPaletteWhileMasked.value = false;
   draft.value = next;
   syncJsonFromDraft();
 }
@@ -404,22 +594,39 @@ async function onCopyJson() {
 }
 
 function onExportJson() {
-  const payload =
-    jsonEvaluation.value.ok && jsonEvaluation.value.theme
-      ? props.exportThemeJson(jsonEvaluation.value.theme)
-      : rawJson.value;
-  const fileId =
-    THEME_ID_PATTERN.test(draft.value.id) ? draft.value.id : "custom-theme";
+  try {
+    const payload =
+      jsonEvaluation.value.ok && jsonEvaluation.value.theme
+        ? props.exportThemeJson(jsonEvaluation.value.theme)
+        : rawJson.value;
+    const fileId = THEME_ID_PATTERN.test(draft.value.id)
+      ? draft.value.id
+      : "custom-theme";
 
-  const blob = new Blob([payload], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `${fileId}.json`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    const blob = new Blob([payload], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${fileId}.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+    exportFeedback.value = {
+      kind: "success",
+      text: `Exported ${fileId}.json to Downloads.`,
+    };
+    clearTimeout(exportTimer);
+    exportTimer = setTimeout(() => {
+      exportFeedback.value = null;
+    }, 3200);
+  } catch (cause) {
+    exportFeedback.value = {
+      kind: "error",
+      text: `Export failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+    };
+  }
 }
 
 /**
@@ -427,33 +634,29 @@ function onExportJson() {
  * Falls back cleanly to `#808080` for unsupported CSS syntaxes.
  */
 function cssColorToHex(value: string): string {
-  const s = value.trim();
-  if (/^#[0-9a-f]{6}$/i.test(s)) {
-    return s.toLowerCase();
+  const parsed = parseColorRgba(value);
+  if (!parsed) {
+    return "#808080";
   }
-  if (/^#[0-9a-f]{3,4}$/i.test(s)) {
-    const r = s[1] + s[1];
-    const g = s[2] + s[2];
-    const b = s[3] + s[3];
-    return `#${r}${g}${b}`.toLowerCase();
+  return `#${[parsed.r, parsed.g, parsed.b]
+    .map((n) => n.toString(16).padStart(2, "0"))
+    .join("")}`;
+}
+
+function requestClose() {
+  if (isSaving.value) {
+    return;
   }
-  if (/^#[0-9a-f]{8}$/i.test(s)) {
-    return s.slice(0, 7).toLowerCase();
+  if (isDirty.value) {
+    confirmingDiscard.value = true;
+    return;
   }
-  const match = s.match(
-    /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i,
-  );
-  if (match) {
-    const hex = [match[1], match[2], match[3]]
-      .map((n) =>
-        Math.max(0, Math.min(255, Math.round(Number(n))))
-          .toString(16)
-          .padStart(2, "0"),
-      )
-      .join("");
-    return `#${hex}`;
-  }
-  return "#808080";
+  emit("close");
+}
+
+function confirmDiscardAndClose() {
+  confirmingDiscard.value = false;
+  emit("close");
 }
 
 async function handleSave(applyImmediately: boolean) {
@@ -471,6 +674,8 @@ async function handleSave(applyImmediately: boolean) {
       saveErrors.value = result.errors;
       return;
     }
+    initialSerializedJson.value = rawJson.value;
+    confirmingDiscard.value = false;
     emit("saved", { entry: result.entry, apply: applyImmediately });
   } finally {
     isSaving.value = false;
@@ -506,7 +711,11 @@ function onWindowKeydown(event: KeyboardEvent) {
 
   if (event.key === "Escape" && !isSaving.value) {
     event.preventDefault();
-    emit("close");
+    if (confirmingDiscard.value) {
+      confirmingDiscard.value = false;
+    } else {
+      requestClose();
+    }
     return;
   }
 
@@ -544,6 +753,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onWindowKeydown);
   clearTimeout(copiedTimer);
+  clearTimeout(exportTimer);
   previouslyFocusedElement = null;
 });
 </script>
@@ -554,7 +764,7 @@ onBeforeUnmount(() => {
       <div
         v-if="open"
         class="modal-backdrop"
-        @mousedown.self="!isSaving && emit('close')"
+        @mousedown.self="requestClose"
       >
         <div
           ref="modalPanelRef"
@@ -571,13 +781,16 @@ onBeforeUnmount(() => {
               <span class="modal-filename">
                 {{ idIsValid ? `${draft.id}.json` : "invalid-id.json" }}
               </span>
+              <span v-if="isDirty" class="dirty-dot" title="Unsaved changes">
+                Edited
+              </span>
             </div>
             <button
               type="button"
               class="modal-close"
               aria-label="Close theme editor"
               :disabled="isSaving"
-              @click="emit('close')"
+              @click="requestClose"
             >
               ×
             </button>
@@ -593,6 +806,9 @@ onBeforeUnmount(() => {
               :key-label-style="keyLabelStyle"
               :collapse-repeats="collapseRepeats"
               :show-modifiers="showModifiers"
+              :uppercase-letters="uppercaseLetters"
+              :chord-grouping="chordGrouping"
+              :platform="platform"
               :stale-notice="previewStaleNotice"
               compact
             />
@@ -624,6 +840,36 @@ onBeforeUnmount(() => {
           <div class="modal-body">
             <!-- Visual Editor Tab -->
             <div v-if="editorTab === 'visual'" class="visual-form">
+              <div
+                v-if="visualLockedByInvalidJson"
+                class="json-lock-banner"
+                role="alert"
+              >
+                <div class="json-lock-copy">
+                  <strong>JSON tab contains unsaved syntax or schema errors.</strong>
+                  <span>
+                    Fix them in Single-File JSON or revert to the last valid state
+                    before using visual controls so your edits aren't lost.
+                  </span>
+                </div>
+                <div class="json-lock-actions">
+                  <AppButton
+                    size="sm"
+                    variant="primary"
+                    @click="editorTab = 'json'"
+                  >
+                    Return to JSON
+                  </AppButton>
+                  <AppButton
+                    size="sm"
+                    variant="secondary"
+                    @click="revertInvalidJsonToDraft"
+                  >
+                    Revert Invalid JSON
+                  </AppButton>
+                </div>
+              </div>
+
               <div class="field-grid">
                 <div class="field">
                   <label for="editor-theme-name">Theme Name</label>
@@ -633,6 +879,7 @@ onBeforeUnmount(() => {
                     class="text-input"
                     maxlength="64"
                     :value="draft.name"
+                    :disabled="visualLockedByInvalidJson"
                     placeholder="Midnight Cobalt"
                     @input="onNameInput"
                   />
@@ -648,6 +895,7 @@ onBeforeUnmount(() => {
                     maxlength="48"
                     :value="draft.id"
                     :readonly="isEditMode"
+                    :disabled="visualLockedByInvalidJson"
                     :aria-readonly="isEditMode ? 'true' : undefined"
                     placeholder="midnight-cobalt"
                     spellcheck="false"
@@ -672,6 +920,7 @@ onBeforeUnmount(() => {
                     class="text-input"
                     maxlength="64"
                     :value="draft.author ?? ''"
+                    :disabled="visualLockedByInvalidJson"
                     placeholder="Your name"
                     @input="onAuthorInput"
                   />
@@ -685,6 +934,7 @@ onBeforeUnmount(() => {
                     size="sm"
                     block
                     label="Theme appearance"
+                    :disabled="visualLockedByInvalidJson"
                     @update:model-value="onAppearanceChange"
                   />
                 </div>
@@ -698,29 +948,75 @@ onBeforeUnmount(() => {
                   size="sm"
                   block
                   label="HUD surface mode"
+                  :disabled="visualLockedByInvalidJson"
                   @update:model-value="onSurfaceModeChange"
                 />
               </div>
 
-              <div v-if="hasAdvancedOverrides" class="overrides-hint">
+              <!-- Prominent overrides callout + reversible Undo -->
+              <div
+                v-if="hasAdvancedOverrides"
+                class="overrides-callout"
+                :class="{ 'is-emphasized': editedPaletteWhileMasked }"
+              >
+                <div class="overrides-callout-copy">
+                  <strong>
+                    {{
+                      editedPaletteWhileMasked
+                        ? "Explicit overrides are masking your palette change"
+                        : "Built-in override tokens are active"
+                    }}
+                  </strong>
+                  <span>
+                    This theme defines explicit <code>hud</code>/<code>keycap</code>/<code>ui</code>
+                    tokens that take precedence over the 8 palette colors below.
+                    Switch to Palette Mode to derive every token live (reversible with Undo), or fine-tune overrides in the JSON tab.
+                  </span>
+                </div>
+                <div class="overrides-callout-actions">
+                  <AppButton
+                    size="sm"
+                    variant="primary"
+                    :disabled="visualLockedByInvalidJson"
+                    @click="clearAdvancedOverrides"
+                  >
+                    Derive from palette
+                  </AppButton>
+                  <AppButton
+                    size="sm"
+                    variant="ghost"
+                    @click="editorTab = 'json'"
+                  >
+                    Open JSON
+                  </AppButton>
+                </div>
+              </div>
+
+              <div v-else-if="overridesUndoSnapshot" class="overrides-undo-bar">
                 <span>
-                  This theme includes explicit HUD/keycap/UI overrides from its
-                  template. Edit them in the JSON tab, or switch to automatic
-                  8-color palette derivation.
+                  Switched to automatic 8-color palette derivation — palette
+                  edits now update every HUD & UI token live.
                 </span>
                 <AppButton
                   size="sm"
                   variant="secondary"
-                  @click="clearAdvancedOverrides"
+                  :disabled="visualLockedByInvalidJson"
+                  @click="restoreAdvancedOverrides"
                 >
-                  Derive from palette
+                  Undo
                 </AppButton>
               </div>
 
               <div class="palette-section">
                 <div class="palette-head">
                   <h3>Core Palette (8 Tokens)</h3>
-                  <span>All HUD, keycap, and UI tokens derive automatically</span>
+                  <span>
+                    {{
+                      hasAdvancedOverrides
+                        ? "Masked by explicit overrides above"
+                        : "All HUD, keycap, and UI tokens derive automatically"
+                    }}
+                  </span>
                 </div>
 
                 <div class="palette-grid">
@@ -736,7 +1032,7 @@ onBeforeUnmount(() => {
                     <div class="color-pair">
                       <label
                         class="color-swatch-wrap"
-                        :title="`Pick ${item.label} color`"
+                        :title="`Pick ${item.label} color (preserves alpha)`"
                       >
                         <span
                           class="color-swatch-fill"
@@ -746,9 +1042,10 @@ onBeforeUnmount(() => {
                           type="color"
                           class="color-native"
                           :value="cssColorToHex(draft.palette[item.key])"
+                          :disabled="visualLockedByInvalidJson"
                           :aria-label="`${item.label} color picker`"
                           @input="
-                            onPaletteInput(
+                            onColorPickerInput(
                               item.key,
                               ($event.target as HTMLInputElement).value,
                             )
@@ -760,6 +1057,7 @@ onBeforeUnmount(() => {
                         type="text"
                         class="text-input text-input--mono color-text"
                         :value="draft.palette[item.key]"
+                        :disabled="visualLockedByInvalidJson"
                         spellcheck="false"
                         @input="
                           onPaletteInput(
@@ -768,6 +1066,31 @@ onBeforeUnmount(() => {
                           )
                         "
                       />
+                    </div>
+                    <div
+                      v-if="showsAlphaSlider(item.key)"
+                      class="alpha-row"
+                    >
+                      <span class="alpha-label">Alpha</span>
+                      <input
+                        type="range"
+                        class="alpha-slider"
+                        min="0"
+                        max="100"
+                        step="1"
+                        :value="colorAlphaPercent(draft.palette[item.key])"
+                        :disabled="visualLockedByInvalidJson"
+                        :aria-label="`${item.label} opacity`"
+                        @input="
+                          onAlphaSliderInput(
+                            item.key,
+                            Number(($event.target as HTMLInputElement).value),
+                          )
+                        "
+                      />
+                      <span class="alpha-val"
+                        >{{ colorAlphaPercent(draft.palette[item.key]) }}%</span
+                      >
                     </div>
                   </div>
                 </div>
@@ -802,6 +1125,15 @@ onBeforeUnmount(() => {
                 </AppButton>
               </div>
 
+              <div
+                v-if="exportFeedback"
+                class="export-notice"
+                :class="`export-notice--${exportFeedback.kind}`"
+                :role="exportFeedback.kind === 'error' ? 'alert' : 'status'"
+              >
+                {{ exportFeedback.text }}
+              </div>
+
               <textarea
                 class="json-textarea"
                 :class="{ 'is-error': !jsonEvaluation.ok }"
@@ -819,7 +1151,10 @@ onBeforeUnmount(() => {
               role="alert"
             >
               <ul>
-                <li v-for="(err, idx) in [...jsonEvaluation.errors, ...saveErrors]" :key="idx">
+                <li
+                  v-for="(err, idx) in [...jsonEvaluation.errors, ...saveErrors]"
+                  :key="idx"
+                >
                   {{ err }}
                 </li>
               </ul>
@@ -828,31 +1163,55 @@ onBeforeUnmount(() => {
 
           <!-- Modal Footer -->
           <footer class="modal-footer">
-            <AppButton
-              variant="ghost"
-              :disabled="isSaving"
-              @click="emit('close')"
-            >
-              Cancel
-            </AppButton>
-            <div class="modal-footer-right">
+            <template v-if="confirmingDiscard">
+              <span class="discard-prompt" role="alert">
+                Discard unsaved changes?
+              </span>
+              <div class="modal-footer-right">
+                <AppButton
+                  variant="ghost"
+                  size="sm"
+                  @click="confirmingDiscard = false"
+                >
+                  Keep Editing
+                </AppButton>
+                <AppButton
+                  variant="danger"
+                  size="sm"
+                  @click="confirmDiscardAndClose"
+                >
+                  Discard Changes
+                </AppButton>
+              </div>
+            </template>
+
+            <template v-else>
               <AppButton
-                variant="secondary"
-                :disabled="!jsonEvaluation.ok || isSaving"
-                :loading="isSaving && saveMode === 'save'"
-                @click="handleSave(false)"
+                variant="ghost"
+                :disabled="isSaving"
+                @click="requestClose"
               >
-                Save
+                Cancel
               </AppButton>
-              <AppButton
-                variant="primary"
-                :disabled="!jsonEvaluation.ok || isSaving"
-                :loading="isSaving && saveMode === 'apply'"
-                @click="handleSave(true)"
-              >
-                Save & Apply
-              </AppButton>
-            </div>
+              <div class="modal-footer-right">
+                <AppButton
+                  variant="secondary"
+                  :disabled="!jsonEvaluation.ok || isSaving"
+                  :loading="isSaving && saveMode === 'save'"
+                  @click="handleSave(false)"
+                >
+                  Save
+                </AppButton>
+                <AppButton
+                  variant="primary"
+                  :disabled="!jsonEvaluation.ok || isSaving"
+                  :loading="isSaving && saveMode === 'apply'"
+                  @click="handleSave(true)"
+                >
+                  Save & Apply
+                </AppButton>
+              </div>
+            </template>
           </footer>
         </div>
       </div>
@@ -937,7 +1296,7 @@ onBeforeUnmount(() => {
 
 .modal-title-group {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   min-width: 0;
 }
@@ -959,6 +1318,16 @@ onBeforeUnmount(() => {
   color: var(--st-ui-fg-muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
+}
+
+.dirty-dot {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--st-ui-warning) 18%, transparent);
+  color: var(--st-ui-warning);
+  font-size: 10px;
+  font-weight: 600;
 }
 
 .modal-close {
@@ -1047,6 +1416,36 @@ onBeforeUnmount(() => {
   gap: 14px;
 }
 
+.json-lock-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--st-ui-danger) 48%, var(--st-ui-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--st-ui-danger) 12%, transparent);
+  font-size: 11.5px;
+}
+
+.json-lock-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.json-lock-copy span {
+  color: var(--st-ui-fg-muted);
+}
+
+.json-lock-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
 .field-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1078,6 +1477,11 @@ onBeforeUnmount(() => {
   user-select: text;
   -webkit-user-select: text;
   transition: border-color 140ms ease;
+}
+
+.text-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .text-input--mono {
@@ -1116,18 +1520,63 @@ onBeforeUnmount(() => {
   color: var(--st-ui-warning);
 }
 
-.overrides-hint {
+.overrides-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--st-ui-warning) 48%, var(--st-ui-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--st-ui-warning) 11%, transparent);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--st-ui-fg);
+}
+
+.overrides-callout.is-emphasized {
+  border-color: var(--st-ui-warning);
+  background: color-mix(in srgb, var(--st-ui-warning) 18%, transparent);
+}
+
+.overrides-callout-copy {
+  display: grid;
+  gap: 3px;
+  flex: 1 1 280px;
+}
+
+.overrides-callout-copy span {
+  color: var(--st-ui-fg-muted);
+}
+
+.overrides-callout-copy code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--st-ui-surface);
+  color: var(--st-ui-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+}
+
+.overrides-callout-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.overrides-undo-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 9px 11px;
-  border: 1px solid var(--st-ui-border);
-  border-radius: 10px;
-  background: var(--st-ui-surface);
+  padding: 8px 11px;
+  border: 1px solid color-mix(in srgb, var(--st-ui-success) 38%, var(--st-ui-border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--st-ui-success) 10%, transparent);
   font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--st-ui-fg-muted);
+  color: var(--st-ui-fg);
 }
 
 /* ── Palette Grid ───────────────────────────────────────────────────── */
@@ -1164,7 +1613,7 @@ onBeforeUnmount(() => {
 
 .palette-item {
   display: grid;
-  gap: 5px;
+  gap: 6px;
   padding: 8px 9px;
   border: 1px solid var(--st-ui-border);
   border-radius: 10px;
@@ -1232,6 +1681,35 @@ onBeforeUnmount(() => {
   font-size: 11.5px;
 }
 
+.alpha-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-top: 2px;
+}
+
+.alpha-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--st-ui-fg-muted);
+}
+
+.alpha-slider {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  accent-color: var(--st-ui-accent);
+  cursor: pointer;
+}
+
+.alpha-val {
+  min-width: 30px;
+  text-align: right;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--st-ui-fg-muted);
+}
+
 /* ── JSON Editor ────────────────────────────────────────────────────── */
 
 .json-editor {
@@ -1252,6 +1730,22 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+.export-notice {
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+}
+
+.export-notice--success {
+  border: 1px solid color-mix(in srgb, var(--st-ui-success) 38%, var(--st-ui-border));
+  background: color-mix(in srgb, var(--st-ui-success) 11%, transparent);
+}
+
+.export-notice--error {
+  border: 1px solid color-mix(in srgb, var(--st-ui-danger) 42%, var(--st-ui-border));
+  background: color-mix(in srgb, var(--st-ui-danger) 11%, transparent);
 }
 
 .json-textarea {
@@ -1306,6 +1800,12 @@ onBeforeUnmount(() => {
   padding: 12px 16px;
   border-top: 1px solid var(--st-ui-separator);
   background: var(--st-ui-surface);
+}
+
+.discard-prompt {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--st-ui-danger);
 }
 
 .modal-footer-right {

@@ -6,8 +6,10 @@ import type {
   PlatformName,
 } from "../composables/useSettings";
 import {
+  formatChord,
   formatKey,
   isModifierRawKey,
+  type FormattedKeycap,
   type KeycapCategory,
   type KeycapKind,
 } from "../keycaps";
@@ -22,9 +24,12 @@ interface Props {
   keyLabelStyle?: KeyLabelStyle;
   collapseRepeats?: boolean;
   showModifiers?: boolean;
+  uppercaseLetters?: boolean;
+  chordGrouping?: boolean;
   platform?: PlatformName;
   compact?: boolean;
   staleNotice?: string | null;
+  previewNotice?: string | null;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -34,13 +39,21 @@ const props = withDefaults(defineProps<Props>(), {
   keyLabelStyle: "auto",
   collapseRepeats: true,
   showModifiers: true,
+  uppercaseLetters: true,
+  chordGrouping: true,
   compact: false,
   staleNotice: null,
+  previewNotice: null,
 });
+
+const emit = defineEmits<{
+  clearPreview: [];
+}>();
 
 interface SampleKey {
   id: string;
   canonical: string;
+  modifiers?: readonly string[];
   repeat?: number;
 }
 
@@ -49,31 +62,52 @@ interface SampleCombo {
   keys: readonly SampleKey[];
 }
 
+// Each combo provides 10 items so dragging "Keys Shown" across 3..10 visibly
+// populates the preview, while the trailing 5 items always showcase chords,
+// action keys, and a repeat badge at the default 5-key width.
 const SAMPLE_COMBOS: readonly SampleCombo[] = [
   {
-    name: "Command Palette",
+    name: "Editor Flow",
     keys: [
-      { id: "cmd", canonical: "Command" },
-      { id: "shift", canonical: "Shift" },
-      { id: "k", canonical: "K" },
+      { id: "g", canonical: "g" },
+      { id: "i", canonical: "i" },
+      { id: "t", canonical: "t" },
+      { id: "sp", canonical: "Space" },
+      { id: "cmd-s", canonical: "s", modifiers: ["Command"] },
+      { id: "cmd-c", canonical: "c", modifiers: ["Command"] },
+      { id: "cmd-v", canonical: "v", modifiers: ["Command"] },
+      { id: "cmd-shift-k", canonical: "k", modifiers: ["Shift", "Command"] },
       { id: "ret", canonical: "Return" },
       { id: "del", canonical: "Delete", repeat: 3 },
     ],
   },
   {
-    name: "Terminal Interrupt",
+    name: "Terminal & Debug",
     keys: [
-      { id: "ctrl", canonical: "Control" },
-      { id: "c", canonical: "C" },
+      { id: "ls1", canonical: "l" },
+      { id: "ls2", canonical: "s" },
+      { id: "dash", canonical: "-" },
+      { id: "la", canonical: "a" },
+      { id: "ret1", canonical: "Return" },
+      { id: "ctrl-r", canonical: "r", modifiers: ["Control"] },
+      { id: "ctrl-c", canonical: "c", modifiers: ["Control"] },
+      { id: "f12", canonical: "F12" },
+      { id: "tab", canonical: "Tab" },
       { id: "del2", canonical: "Delete", repeat: 3 },
     ],
   },
   {
-    name: "Window Switch",
+    name: "Navigation & Windows",
     keys: [
-      { id: "opt", canonical: "Option" },
-      { id: "tab", canonical: "Tab" },
-      { id: "f12", canonical: "F12" },
+      { id: "home", canonical: "Home" },
+      { id: "end", canonical: "End" },
+      { id: "pgup", canonical: "Page Up" },
+      { id: "pgdn", canonical: "Page Down" },
+      { id: "f5", canonical: "F5" },
+      { id: "opt-tab", canonical: "Tab", modifiers: ["Option"] },
+      { id: "cmd-w", canonical: "w", modifiers: ["Command"] },
+      { id: "left", canonical: "Left", repeat: 2 },
+      { id: "right", canonical: "Right" },
       { id: "esc", canonical: "Escape" },
     ],
   },
@@ -100,6 +134,9 @@ const resolvedPlatform = computed<PlatformName>(() => {
 
 interface RenderedKeycap {
   uid: string;
+  isChord: boolean;
+  chordModifiers: FormattedKeycap[];
+  chordSeparator: string;
   text: string;
   kind: KeycapKind;
   category: KeycapCategory;
@@ -111,19 +148,59 @@ interface RenderedKeycap {
 const activeCombo = computed(() => SAMPLE_COMBOS[comboIndex.value] ?? SAMPLE_COMBOS[0]);
 
 const renderedKeys = computed<RenderedKeycap[]>(() => {
-  const filtered = props.showModifiers
-    ? activeCombo.value.keys
-    : activeCombo.value.keys.filter((k) => !isModifierRawKey(k.canonical));
+  const expanded: {
+    uid: string;
+    canonical: string;
+    modifiers: readonly string[];
+    count: number;
+  }[] = [];
 
-  const expanded: { uid: string; canonical: string; count: number }[] = [];
-
-  for (const item of filtered) {
+  for (const item of activeCombo.value.keys) {
     const repeat = item.repeat ?? 1;
+    const itemMods = item.modifiers ?? [];
+
+    if (!props.chordGrouping && itemMods.length > 0) {
+      // Unfold chords into flat sequential keycaps when chord grouping is off.
+      if (props.showModifiers) {
+        itemMods.forEach((mod, mIdx) => {
+          expanded.push({
+            uid: `${comboIndex.value}-${item.id}-mod-${mIdx}`,
+            canonical: mod,
+            modifiers: [],
+            count: 1,
+          });
+        });
+      }
+      if (repeat > 1 && !props.collapseRepeats) {
+        for (let i = 0; i < repeat; i += 1) {
+          expanded.push({
+            uid: `${comboIndex.value}-${item.id}-${i}`,
+            canonical: item.canonical,
+            modifiers: [],
+            count: 1,
+          });
+        }
+      } else {
+        expanded.push({
+          uid: `${comboIndex.value}-${item.id}`,
+          canonical: item.canonical,
+          modifiers: [],
+          count: repeat,
+        });
+      }
+      continue;
+    }
+
+    if (itemMods.length === 0 && !props.showModifiers && isModifierRawKey(item.canonical)) {
+      continue;
+    }
+
     if (repeat > 1 && !props.collapseRepeats) {
       for (let i = 0; i < repeat; i += 1) {
         expanded.push({
           uid: `${comboIndex.value}-${item.id}-${i}`,
           canonical: item.canonical,
+          modifiers: itemMods,
           count: 1,
         });
       }
@@ -131,6 +208,7 @@ const renderedKeys = computed<RenderedKeycap[]>(() => {
       expanded.push({
         uid: `${comboIndex.value}-${item.id}`,
         canonical: item.canonical,
+        modifiers: itemMods,
         count: repeat,
       });
     }
@@ -139,15 +217,36 @@ const renderedKeys = computed<RenderedKeycap[]>(() => {
   const maxSlots = Math.max(3, Math.min(10, Math.round(props.keyCount)));
   const visible = expanded.slice(-maxSlots);
   const total = visible.length;
+  const formatOptions = {
+    platform: resolvedPlatform.value,
+    labelStyle: props.keyLabelStyle,
+    uppercaseLetters: props.uppercaseLetters,
+  };
 
   return visible.map((item, idx) => {
-    const formatted = formatKey(item.canonical, {
-      platform: resolvedPlatform.value,
-      labelStyle: props.keyLabelStyle,
-    });
     const age = total - 1 - idx;
+    if (item.modifiers.length > 0) {
+      const chord = formatChord(item.canonical, item.modifiers, formatOptions);
+      return {
+        uid: item.uid,
+        isChord: true,
+        chordModifiers: chord.modifiers,
+        chordSeparator: chord.separator,
+        text: chord.main.label,
+        kind: chord.isWordLike ? "word" : "symbol",
+        category: chord.main.category,
+        count: item.count,
+        age,
+        isLatest: age === 0,
+      };
+    }
+
+    const formatted = formatKey(item.canonical, formatOptions);
     return {
       uid: item.uid,
+      isChord: false,
+      chordModifiers: [],
+      chordSeparator: "",
       text: formatted.label,
       kind: formatted.kind,
       category: formatted.category,
@@ -198,6 +297,15 @@ const clampedOpacity = computed(() =>
         <span v-if="staleNotice" class="preview-chip preview-chip--warn">
           {{ staleNotice }}
         </span>
+        <button
+          v-else-if="previewNotice"
+          type="button"
+          class="preview-chip preview-chip--action"
+          title="Return preview to active theme"
+          @click="emit('clearPreview')"
+        >
+          {{ previewNotice }} · Exit
+        </button>
       </div>
 
       <button
@@ -238,29 +346,46 @@ const clampedOpacity = computed(() =>
           </svg>
         </span>
 
-        <TransitionGroup tag="div" name="preview-cap" class="preview-keys">
-          <kbd
-            v-for="cap in renderedKeys"
-            :key="cap.uid"
-            class="preview-keycap"
-            :class="[
-              `preview-keycap--${cap.kind}`,
-              {
-                'preview-keycap--modifier': cap.category === 'modifier',
-                'preview-keycap--action':
-                  cap.category === 'action' || cap.category === 'function',
-                'preview-keycap--function': cap.category === 'function',
-                'preview-keycap--latest': cap.isLatest,
-              },
-            ]"
-            :style="{ '--age': cap.age }"
-          >
-            <span class="preview-keycap-label">{{ cap.text }}</span>
-            <span v-if="cap.count > 1" class="preview-badge">
-              ×{{ cap.count }}
-            </span>
-          </kbd>
-        </TransitionGroup>
+        <div class="preview-keys-lane">
+          <TransitionGroup tag="div" name="preview-cap" class="preview-keys">
+            <kbd
+              v-for="cap in renderedKeys"
+              :key="cap.uid"
+              class="preview-keycap"
+              :class="[
+                `preview-keycap--${cap.kind}`,
+                {
+                  'preview-keycap--chord': cap.isChord,
+                  'preview-keycap--modifier':
+                    !cap.isChord && cap.category === 'modifier',
+                  'preview-keycap--action':
+                    !cap.isChord &&
+                    (cap.category === 'action' || cap.category === 'function'),
+                  'preview-keycap--function': cap.category === 'function',
+                  'preview-keycap--latest': cap.isLatest,
+                },
+              ]"
+              :style="{ '--age': cap.age }"
+            >
+              <span v-if="cap.isChord" class="preview-chord">
+                <template
+                  v-for="(mod, mIdx) in cap.chordModifiers"
+                  :key="`${cap.uid}-m-${mIdx}`"
+                >
+                  <span class="preview-chord-mod">{{ mod.label }}</span>
+                  <span v-if="cap.chordSeparator" class="preview-chord-sep">{{
+                    cap.chordSeparator
+                  }}</span>
+                </template>
+                <span class="preview-chord-main">{{ cap.text }}</span>
+              </span>
+              <span v-else class="preview-keycap-label">{{ cap.text }}</span>
+              <span v-if="cap.count > 1" class="preview-badge">
+                ×{{ cap.count }}
+              </span>
+            </kbd>
+          </TransitionGroup>
+        </div>
       </div>
     </div>
   </section>
@@ -395,6 +520,14 @@ const clampedOpacity = computed(() =>
   color: #92400e;
 }
 
+.preview-chip--action {
+  cursor: pointer;
+  background: var(--st-ui-accent) !important;
+  border-color: transparent !important;
+  color: var(--st-ui-accent-fg) !important;
+  font-weight: 600;
+}
+
 .preview-cycle-btn {
   display: inline-flex;
   flex: none;
@@ -451,6 +584,7 @@ const clampedOpacity = computed(() =>
   flex: 1;
   align-items: center;
   justify-content: center;
+  min-width: 0;
   padding-top: 12px;
 }
 
@@ -475,10 +609,10 @@ const clampedOpacity = computed(() =>
   padding: 8px var(--hud-pad-x) 8px calc(var(--hud-pad-x) + 18px);
   border-radius: var(--st-hud-radius, 22px);
   font-family: var(--st-font-family);
+  overflow: hidden;
   box-shadow:
     inset 0 0 0 1px var(--st-hud-border),
-    inset 0 1px 0 var(--st-hud-highlight),
-    var(--st-hud-shadow);
+    inset 0 1px 0 var(--st-hud-highlight);
   transition:
     opacity 140ms ease,
     min-height 180ms var(--ease-out),
@@ -503,24 +637,30 @@ const clampedOpacity = computed(() =>
   --hud-h: 74px;
 }
 
+/* Native glass simulates OS Liquid Glass / Acrylic vibrancy. */
 .preview-hud[data-surface="native-glass"][data-appearance="dark"] {
   background: rgba(30, 30, 34, 0.54);
   backdrop-filter: blur(var(--st-hud-blur, 20px)) saturate(180%);
   -webkit-backdrop-filter: blur(var(--st-hud-blur, 20px)) saturate(180%);
+  box-shadow:
+    inset 0 0 0 1px var(--st-hud-border),
+    inset 0 1px 0 var(--st-hud-highlight),
+    var(--st-hud-shadow);
 }
 
 .preview-hud[data-surface="native-glass"][data-appearance="light"] {
   background: rgba(248, 248, 252, 0.64);
   backdrop-filter: blur(var(--st-hud-blur, 20px)) saturate(180%);
   -webkit-backdrop-filter: blur(var(--st-hud-blur, 20px)) saturate(180%);
+  box-shadow:
+    inset 0 0 0 1px var(--st-hud-border),
+    inset 0 1px 0 var(--st-hud-highlight),
+    var(--st-hud-shadow);
 }
 
-.preview-hud[data-surface="translucent"] {
-  background: var(--st-hud-bg);
-  backdrop-filter: blur(var(--st-hud-blur, 18px));
-  -webkit-backdrop-filter: blur(var(--st-hud-blur, 18px));
-}
-
+/* Translucent & solid match real HudWindow.vue: painted surface with no CSS
+   backdrop-filter blur or outer window shadow. */
+.preview-hud[data-surface="translucent"],
 .preview-hud[data-surface="solid"] {
   background: var(--st-hud-bg);
 }
@@ -529,6 +669,7 @@ const clampedOpacity = computed(() =>
   position: absolute;
   top: 8px;
   left: 8px;
+  z-index: 2;
   display: grid;
   place-items: center;
   width: 15px;
@@ -545,11 +686,23 @@ const clampedOpacity = computed(() =>
   height: 8px;
 }
 
+.preview-keys-lane {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 6px 3px 2px;
+  margin: -5px -6px -3px -2px;
+  overflow: hidden;
+}
+
 .preview-keys {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--cap-gap);
-  padding: 2px 4px 2px 0;
+  margin-inline: auto;
 }
 
 .preview-keycap {
@@ -606,6 +759,15 @@ const clampedOpacity = computed(() =>
     var(--st-key-act-shadow);
 }
 
+.preview-keycap--chord {
+  background: color-mix(in srgb, var(--st-key-mod-bg) 52%, var(--st-key-bg));
+  color: var(--st-key-fg);
+  box-shadow:
+    inset 0 0 0 0.75px var(--st-key-mod-border),
+    inset 0 1px 0 var(--st-key-mod-highlight),
+    var(--st-key-shadow);
+}
+
 .preview-keycap--function {
   font-variant-numeric: tabular-nums;
 }
@@ -636,6 +798,26 @@ const clampedOpacity = computed(() =>
 
 .preview-keycap-label {
   white-space: nowrap;
+}
+
+.preview-chord {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.preview-chord-mod {
+  color: var(--st-key-mod-fg);
+}
+
+.preview-chord-sep {
+  opacity: 0.52;
+  font-size: 0.82em;
+}
+
+.preview-chord-main {
+  color: var(--st-key-fg);
 }
 
 .preview-badge {

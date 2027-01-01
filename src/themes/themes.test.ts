@@ -74,9 +74,12 @@ describe("built-in single-file themes", () => {
   const catalog = buildBuiltinRegistry(rawModules);
   const byId = new Map(catalog.map((entry) => [entry.definition.id, entry]));
 
-  it("includes all 20 expected built-in themes and validates every JSON file", () => {
-    assert.equal(Object.keys(rawModules).length, EXPECTED_BUILTIN_IDS.length);
-    assert.equal(catalog.length, EXPECTED_BUILTIN_IDS.length);
+  it("includes all expected built-in themes and validates every discovered JSON file", () => {
+    assert.ok(
+      Object.keys(rawModules).length >= EXPECTED_BUILTIN_IDS.length,
+      `Expected at least ${EXPECTED_BUILTIN_IDS.length} built-in theme files`,
+    );
+    assert.equal(catalog.length, Object.keys(rawModules).length);
 
     for (const expectedId of EXPECTED_BUILTIN_IDS) {
       assert.ok(
@@ -95,6 +98,7 @@ describe("built-in single-file themes", () => {
       if (result.ok) {
         const stem = modulePath.replace(/^\.\/builtin\//, "").replace(/\.json$/, "");
         assert.equal(result.theme.id, stem);
+        assert.ok(byId.has(stem), `Discovered built-in theme "${stem}" was not registered`);
       }
     }
   });

@@ -9,6 +9,7 @@ export type KeycapCategory = "modifier" | "action" | "function" | "char";
 export interface FormatKeyOptions {
   platform?: Platform;
   labelStyle?: KeyLabelStyle;
+  uppercaseLetters?: boolean;
 }
 
 export interface FormattedKeycap {
@@ -17,6 +18,15 @@ export interface FormattedKeycap {
   category: KeycapCategory;
   ariaLabel: string;
   isModifier: boolean;
+}
+
+export interface FormattedChord {
+  modifiers: FormattedKeycap[];
+  main: FormattedKeycap;
+  /** Separator used between parts (`""` for symbols, `"+"` for text chords). */
+  separator: string;
+  ariaLabel: string;
+  isWordLike: boolean;
 }
 
 interface LabelSpec {
@@ -46,6 +56,7 @@ const RAW_ALIASES: Readonly<Record<string, string>> = {
   "↓": "Down",
   "←": "Left",
   "→": "Right",
+  Meta: "Super",
 };
 
 const MODIFIER_CANONICAL_KEYS = new Set<string>([
@@ -59,7 +70,36 @@ const MODIFIER_CANONICAL_KEYS = new Set<string>([
   "Caps Lock",
 ]);
 
+type ModifierFamily = "control" | "alt" | "shift" | "meta" | "fn" | "caps";
+
+const MODIFIER_FAMILY_ORDER: readonly ModifierFamily[] = [
+  "control",
+  "alt",
+  "shift",
+  "meta",
+  "fn",
+  "caps",
+];
+
 const FUNCTION_KEY_PATTERN = /^F([1-9]|1[0-9]|20)$/;
+const SINGLE_LETTER_PATTERN = /^\p{L}$/u;
+
+interface GraphemeSegmenter {
+  segment(input: string): Iterable<{ segment: string }>;
+}
+
+const IntlWithSegmenter = Intl as typeof Intl & {
+  Segmenter?: new (
+    locales?: string | string[],
+    options?: { granularity: "grapheme" },
+  ) => GraphemeSegmenter;
+};
+
+const graphemeSegmenter: GraphemeSegmenter | null =
+  typeof Intl !== "undefined" &&
+  typeof IntlWithSegmenter.Segmenter === "function"
+    ? new IntlWithSegmenter.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
 
 const META_DEFINITION: KeyDefinition = {
   category: "modifier",
@@ -260,6 +300,23 @@ function normalizeRawKey(raw: string): string {
   return RAW_ALIASES[raw] ?? raw;
 }
 
+function countGraphemes(text: string): number {
+  if (!text) {
+    return 0;
+  }
+  if (graphemeSegmenter) {
+    let count = 0;
+    for (const _segment of graphemeSegmenter.segment(text)) {
+      count += 1;
+      if (count > 1) {
+        return count;
+      }
+    }
+    return count;
+  }
+  return [...text].length;
+}
+
 function detectRuntimePlatform(): Platform {
   if (typeof document !== "undefined") {
     const attr = document.documentElement?.dataset?.platform;
@@ -286,9 +343,54 @@ function resolveLabelSpec(
   return typeof spec === "function" ? spec(platform) : spec;
 }
 
+export function getModifierFamily(raw: string): ModifierFamily | null {
+  switch (normalizeRawKey(raw)) {
+    case "Control":
+      return "control";
+    case "Option":
+    case "Alt":
+      return "alt";
+    case "Shift":
+      return "shift";
+    case "Command":
+    case "Super":
+      return "meta";
+    case "Fn":
+      return "fn";
+    case "Caps Lock":
+      return "caps";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Deduplicates and orders raw modifier names in standard HIG shortcut order:
+ * Control, Option/Alt, Shift, Command/Super, Fn.
+ */
+export function normalizeModifierList(modifiers: readonly string[]): string[] {
+  const byFamily = new Map<ModifierFamily, string>();
+  for (const mod of modifiers) {
+    const canonical = normalizeRawKey(mod);
+    const family = getModifierFamily(canonical);
+    if (family && !byFamily.has(family)) {
+      byFamily.set(family, canonical);
+    }
+  }
+
+  const ordered: string[] = [];
+  for (const family of MODIFIER_FAMILY_ORDER) {
+    const value = byFamily.get(family);
+    if (value) {
+      ordered.push(value);
+    }
+  }
+  return ordered;
+}
+
 /**
  * Returns `true` when `raw` represents a modifier key emitted by the macOS or
- * Windows/Linux backend (`Command`, `Super`, `Shift`, `Option`, `Alt`,
+ * Windows/Linux backend (`Command`, `Super`, `Meta`, `Shift`, `Option`, `Alt`,
  * `Control`, `Fn`, `Caps Lock`).
  */
 export function isModifierRawKey(raw: string): boolean {
@@ -297,7 +399,7 @@ export function isModifierRawKey(raw: string): boolean {
 
 /**
  * Formats a canonical keystroke emitted by the native listener into a themed
- * keycap descriptor respecting the active platform and label style.
+ * keycap descriptor respecting the active platform, label style, and casing.
  */
 export function formatKey(
   raw: string,
@@ -344,12 +446,45 @@ export function formatKey(
     };
   }
 
-  const isSingleCharacter = [...canonical].length === 1;
+  const display =
+    options?.uppercaseLetters && SINGLE_LETTER_PATTERN.test(canonical)
+      ? canonical.toLocaleUpperCase()
+      : canonical;
+
+  const isSingleGrapheme = countGraphemes(display) === 1;
   return {
-    label: canonical,
-    kind: isSingleCharacter ? "symbol" : "word",
+    label: display,
+    kind: isSingleGrapheme ? "symbol" : "word",
     category: "char",
-    ariaLabel: canonical,
+    ariaLabel: display,
     isModifier: false,
+  };
+}
+
+/**
+ * Formats a grouped shortcut chord (`modifiers + raw`) using platform-aware
+ * ordering and separators (`⌘⇧K` in symbol mode, `Ctrl+Shift+K` in text mode).
+ */
+export function formatChord(
+  raw: string,
+  modifiers: readonly string[],
+  options?: FormatKeyOptions,
+): FormattedChord {
+  const ordered = normalizeModifierList(modifiers);
+  const formattedModifiers = ordered.map((mod) => formatKey(mod, options));
+  const main = formatKey(raw, options);
+  const hasWordModifier = formattedModifiers.some((m) => m.kind === "word");
+  const isWordLike = hasWordModifier || main.kind === "word";
+  const separator = hasWordModifier ? "+" : "";
+  const ariaLabel = [...formattedModifiers.map((m) => m.ariaLabel), main.ariaLabel].join(
+    " + ",
+  );
+
+  return {
+    modifiers: formattedModifiers,
+    main,
+    separator,
+    ariaLabel,
+    isWordLike,
   };
 }

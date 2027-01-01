@@ -112,7 +112,7 @@ function byteLength(text: string): number {
   return new TextEncoder().encode(text).byteLength;
 }
 
-function slugifyFileName(fileName: string): string {
+export function slugifyFileName(fileName: string): string {
   const stem = fileName
     .split(/[\\/]/)
     .pop()
@@ -124,7 +124,7 @@ function slugifyFileName(fileName: string): string {
   return stem && THEME_ID_PATTERN.test(stem) ? stem : "";
 }
 
-function parseSnapshot(snapshot: CustomThemesSnapshot): {
+export function parseSnapshot(snapshot: CustomThemesSnapshot): {
   entries: ThemeEntry[];
   diagnostics: CustomThemeDiagnostic[];
 } {
@@ -175,6 +175,76 @@ function parseSnapshot(snapshot: CustomThemesSnapshot): {
   return { entries, diagnostics };
 }
 
+export function resolveActiveThemeEntry(
+  settings: Pick<
+    Settings,
+    "syncThemeWithSystem" | "lightThemeId" | "darkThemeId" | "themeId"
+  >,
+  appearance: ThemeAppearance,
+  catalog: readonly ThemeEntry[],
+): ThemeEntry {
+  const desiredId = settings.syncThemeWithSystem
+    ? appearance === "light"
+      ? settings.lightThemeId
+      : settings.darkThemeId
+    : settings.themeId;
+
+  return findThemeById(desiredId, catalog) ?? getDefaultTheme(appearance);
+}
+
+/**
+ * Prepares raw imported JSON text for validation/saving, inferring `id` from
+ * `fallbackFileName` and defaulting `schemaVersion` to `1` when omitted.
+ */
+export function prepareImportedThemePayload(
+  rawJson: string,
+  fallbackFileName?: string,
+): { ok: true; payload: ThemeDefinition } | { ok: false; errors: string[] } {
+  if (byteLength(rawJson) > MAX_CUSTOM_THEME_BYTES) {
+    return {
+      ok: false,
+      errors: [`Theme file exceeds ${MAX_CUSTOM_THEME_BYTES / 1024} KB limit`],
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (cause) {
+    return {
+      ok: false,
+      errors: [
+        `Invalid JSON: ${cause instanceof Error ? cause.message : String(cause)}`,
+      ],
+    };
+  }
+
+  if (
+    typeof parsed === "object" &&
+    parsed !== null &&
+    !Array.isArray(parsed) &&
+    fallbackFileName
+  ) {
+    const record = parsed as Record<string, unknown>;
+    if (record.id === undefined) {
+      const inferred = slugifyFileName(fallbackFileName);
+      if (inferred) {
+        record.id = inferred;
+      }
+    }
+    if (record.schemaVersion === undefined) {
+      record.schemaVersion = 1;
+    }
+  }
+
+  const validation = validateTheme(parsed);
+  if (!validation.ok) {
+    return { ok: false, errors: validation.errors };
+  }
+
+  return { ok: true, payload: validation.theme };
+}
+
 /**
  * Reactive theme controller combining built-in and custom single-file themes,
  * watching OS light/dark changes and `"themes-changed"`, and applying active
@@ -198,19 +268,13 @@ export function useTheme(options: UseThemeOptions = {}): UseThemeReturn {
     mergeThemeCatalog(builtinThemes.value, customThemes.value),
   );
 
-  const activeTheme = computed<ThemeEntry>(() => {
-    const current = settings.value ?? DEFAULT_SETTINGS;
-    const appearance = systemAppearance.value;
-    const desiredId = current.syncThemeWithSystem
-      ? appearance === "light"
-        ? current.lightThemeId
-        : current.darkThemeId
-      : current.themeId;
-
-    return (
-      findThemeById(desiredId, allThemes.value) ?? getDefaultTheme(appearance)
-    );
-  });
+  const activeTheme = computed<ThemeEntry>(() =>
+    resolveActiveThemeEntry(
+      settings.value ?? DEFAULT_SETTINGS,
+      systemAppearance.value,
+      allThemes.value,
+    ),
+  );
 
   const resolvedActiveTheme = computed<ResolvedTheme>(
     () => activeTheme.value.resolved,
@@ -305,46 +369,12 @@ export function useTheme(options: UseThemeOptions = {}): UseThemeReturn {
     rawJson: string,
     fallbackFileName?: string,
   ): Promise<ThemeMutationResult> {
-    if (byteLength(rawJson) > MAX_CUSTOM_THEME_BYTES) {
-      return {
-        ok: false,
-        errors: [
-          `Theme file exceeds ${MAX_CUSTOM_THEME_BYTES / 1024} KB limit`,
-        ],
-      };
+    const prepared = prepareImportedThemePayload(rawJson, fallbackFileName);
+    if (!prepared.ok) {
+      return prepared;
     }
 
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawJson);
-    } catch (cause) {
-      return {
-        ok: false,
-        errors: [
-          `Invalid JSON: ${cause instanceof Error ? cause.message : String(cause)}`,
-        ],
-      };
-    }
-
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      !Array.isArray(parsed) &&
-      fallbackFileName
-    ) {
-      const record = parsed as Record<string, unknown>;
-      if (record.id === undefined) {
-        const inferred = slugifyFileName(fallbackFileName);
-        if (inferred) {
-          record.id = inferred;
-        }
-      }
-      if (record.schemaVersion === undefined) {
-        record.schemaVersion = 1;
-      }
-    }
-
-    return saveCustomTheme(parsed as ThemeDefinition);
+    return saveCustomTheme(prepared.payload);
   }
 
   async function deleteCustomTheme(id: string): Promise<void> {

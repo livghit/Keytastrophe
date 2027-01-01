@@ -63,7 +63,7 @@
       "glow": "0 0 10px rgba(255, 255, 255, 0.12)"
     },
     "badge": {
-      "bg": "#0a84ff",
+      "bg": "#006ee6",
       "fg": "#ffffff",
       "border": "rgba(255, 255, 255, 0.2)"
     }
@@ -76,7 +76,7 @@
     "separator": "rgba(255, 255, 255, 0.10)",
     "fg": "rgba(255, 255, 255, 0.92)",
     "fgMuted": "rgba(255, 255, 255, 0.56)",
-    "accent": "#0a84ff",
+    "accent": "#006ee6",
     "accentFg": "#ffffff",
     "controlBg": "rgba(255, 255, 255, 0.09)",
     "controlBgHover": "rgba(255, 255, 255, 0.15)",

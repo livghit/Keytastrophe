@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import type {
-  CustomThemeDiagnostic,
-  ThemeMutationResult,
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  prepareImportedThemePayload,
+  type CustomThemeDiagnostic,
+  type ThemeMutationResult,
 } from "../composables/useTheme";
 import { themeToCssVars } from "../themes/applyTheme";
 import { findThemeById } from "../themes/registry";
@@ -27,6 +28,7 @@ interface Props {
   lightThemeId: string;
   darkThemeId: string;
   themeId: string;
+  previewOverrideId?: string | null;
   disabled?: boolean;
   syncBusy?: boolean;
   importThemeJson: (
@@ -40,6 +42,7 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  previewOverrideId: null,
   disabled: false,
   syncBusy: false,
 });
@@ -48,11 +51,19 @@ const emit = defineEmits<{
   toggleSync: [value: boolean];
   selectTheme: [entry: ThemeEntry];
   assignSlot: [slot: ThemeAppearance, themeId: string];
+  previewTheme: [entry: ThemeEntry | null];
+  switchToManualTheme: [entry: ThemeEntry];
   createTheme: [];
   duplicateTheme: [entry: ThemeEntry];
   editTheme: [entry: ThemeEntry];
-  deletedTheme: [id: string];
 }>();
+
+interface PendingImportItem {
+  fileName: string;
+  rawJson: string;
+  payload: ThemeDefinition;
+  existing: ThemeEntry;
+}
 
 const searchQuery = ref("");
 const activeFilter = ref<ThemeFilter>("all");
@@ -66,8 +77,47 @@ const confirmingDeleteId = ref<string | null>(null);
 const deletingId = ref<string | null>(null);
 const dismissedPairKey = ref<string | null>(null);
 const lastPickedId = ref<string | null>(null);
-const statusNotice = ref<{ kind: "success" | "error"; text: string } | null>(
-  null,
+const oppositeSlotNotice = ref<{
+  entry: ThemeEntry;
+  slot: ThemeAppearance;
+} | null>(null);
+const pendingImportOverwrite = ref<{
+  collisions: PendingImportItem[];
+  alreadyImported: ThemeEntry[];
+  failures: string[];
+} | null>(null);
+const statusNotice = ref<{
+  kind: "success" | "error";
+  text: string;
+  applyEntry?: ThemeEntry;
+} | null>(null);
+
+const deleteCancelRefs = new Map<string, HTMLButtonElement>();
+
+function setDeleteCancelRef(id: string, el: unknown) {
+  if (el instanceof HTMLButtonElement) {
+    deleteCancelRefs.set(id, el);
+  } else {
+    deleteCancelRefs.delete(id);
+  }
+}
+
+watch(confirmingDeleteId, (nextId) => {
+  if (nextId) {
+    void nextTick(() => {
+      deleteCancelRefs.get(nextId)?.focus();
+    });
+  }
+});
+
+watch(
+  () => props.syncThemeWithSystem,
+  (synced) => {
+    if (!synced) {
+      oppositeSlotNotice.value = null;
+      emit("previewTheme", null);
+    }
+  },
 );
 
 const lightThemes = computed(() =>
@@ -83,11 +133,35 @@ const customThemesCount = computed(
 );
 
 const lightSlotTheme = computed(() =>
-  findThemeById(props.lightThemeId, props.allThemes),
+  findThemeById(props.lightThemeId, lightThemes.value),
 );
 
 const darkSlotTheme = computed(() =>
-  findThemeById(props.darkThemeId, props.allThemes),
+  findThemeById(props.darkThemeId, darkThemes.value),
+);
+
+// Guard `<AppSelect>` against dangling IDs if an active custom theme file was
+// deleted externally on disk.
+const effectiveLightSelectId = computed(
+  () =>
+    lightSlotTheme.value?.definition.id ??
+    lightThemes.value[0]?.definition.id ??
+    "",
+);
+
+const effectiveDarkSelectId = computed(
+  () =>
+    darkSlotTheme.value?.definition.id ??
+    darkThemes.value[0]?.definition.id ??
+    "",
+);
+
+const lightSlotMissing = computed(
+  () => lightThemes.value.length > 0 && !lightSlotTheme.value,
+);
+
+const darkSlotMissing = computed(
+  () => darkThemes.value.length > 0 && !darkSlotTheme.value,
 );
 
 const lightSelectOptions = computed<SelectOption<string>[]>(() =>
@@ -199,26 +273,28 @@ const filteredThemes = computed(() => {
 function isCardActive(entry: ThemeEntry): boolean {
   const id = entry.definition.id;
   if (props.syncThemeWithSystem) {
-    return id === props.lightThemeId || id === props.darkThemeId;
+    return id === effectiveLightSelectId.value || id === effectiveDarkSelectId.value;
   }
-  return id === props.themeId || id === props.activeThemeId;
+  return id === props.activeThemeId;
 }
 
 function cardActiveBadge(entry: ThemeEntry): string | null {
   const id = entry.definition.id;
   if (props.syncThemeWithSystem) {
-    if (id === props.lightThemeId && id === props.darkThemeId) {
+    const isLight = id === effectiveLightSelectId.value;
+    const isDark = id === effectiveDarkSelectId.value;
+    if (isLight && isDark) {
       return "Active";
     }
-    if (id === props.lightThemeId) {
+    if (isLight) {
       return "Light";
     }
-    if (id === props.darkThemeId) {
+    if (isDark) {
       return "Dark";
     }
     return null;
   }
-  return id === props.themeId || id === props.activeThemeId ? "Active" : null;
+  return id === props.activeThemeId ? "Active" : null;
 }
 
 function onCardClick(entry: ThemeEntry) {
@@ -228,19 +304,76 @@ function onCardClick(entry: ThemeEntry) {
   lastPickedId.value = entry.definition.id;
   dismissedPairKey.value = null;
   emit("selectTheme", entry);
+
+  if (
+    props.syncThemeWithSystem &&
+    entry.definition.appearance !== props.systemAppearance
+  ) {
+    oppositeSlotNotice.value = {
+      entry,
+      slot: entry.definition.appearance,
+    };
+  } else {
+    oppositeSlotNotice.value = null;
+    if (props.previewOverrideId) {
+      emit("previewTheme", null);
+    }
+  }
 }
 
 function onSlotChange(slot: ThemeAppearance, id: string) {
   lastPickedId.value = id;
   dismissedPairKey.value = null;
   emit("assignSlot", slot, id);
+  const picked = findThemeById(id, props.allThemes);
+  if (picked && slot !== props.systemAppearance) {
+    oppositeSlotNotice.value = { entry: picked, slot };
+  } else {
+    oppositeSlotNotice.value = null;
+    if (props.previewOverrideId) {
+      emit("previewTheme", null);
+    }
+  }
+}
+
+function onToggleOppositePreview() {
+  if (!oppositeSlotNotice.value) {
+    return;
+  }
+  const target = oppositeSlotNotice.value.entry;
+  if (props.previewOverrideId === target.definition.id) {
+    emit("previewTheme", null);
+  } else {
+    emit("previewTheme", target);
+  }
+}
+
+function onSwitchToManualNow() {
+  if (!oppositeSlotNotice.value) {
+    return;
+  }
+  const target = oppositeSlotNotice.value.entry;
+  oppositeSlotNotice.value = null;
+  emit("previewTheme", null);
+  emit("switchToManualTheme", target);
+}
+
+function dismissOppositeNotice() {
+  oppositeSlotNotice.value = null;
+  if (props.previewOverrideId) {
+    emit("previewTheme", null);
+  }
 }
 
 function applyPairSuggestion() {
   if (!pairSuggestion.value) {
     return;
   }
-  emit("assignSlot", pairSuggestion.value.slot, pairSuggestion.value.target.definition.id);
+  emit(
+    "assignSlot",
+    pairSuggestion.value.slot,
+    pairSuggestion.value.target.definition.id,
+  );
 }
 
 function onExport(entry: ThemeEntry) {
@@ -257,12 +390,28 @@ function onExport(entry: ThemeEntry) {
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
     statusNotice.value = {
       kind: "success",
-      text: `Exported ${entry.definition.id}.json`,
+      text: `Exported ${entry.definition.id}.json to your Downloads folder.`,
     };
   } catch (cause) {
     statusNotice.value = {
       kind: "error",
       text: `Could not export theme: ${cause instanceof Error ? cause.message : String(cause)}`,
+    };
+  }
+}
+
+async function onCopyJson(entry: ThemeEntry) {
+  try {
+    const json = props.exportThemeJson(entry.definition);
+    await navigator.clipboard.writeText(json);
+    statusNotice.value = {
+      kind: "success",
+      text: `Copied "${entry.definition.name}" JSON to clipboard.`,
+    };
+  } catch (cause) {
+    statusNotice.value = {
+      kind: "error",
+      text: `Could not copy JSON: ${cause instanceof Error ? cause.message : String(cause)}`,
     };
   }
 }
@@ -275,7 +424,6 @@ async function onConfirmDelete(entry: ThemeEntry) {
   try {
     await props.deleteCustomTheme(entry.definition.id);
     confirmingDeleteId.value = null;
-    emit("deletedTheme", entry.definition.id);
     statusNotice.value = {
       kind: "success",
       text: `Deleted custom theme "${entry.definition.name}".`,
@@ -290,6 +438,73 @@ async function onConfirmDelete(entry: ThemeEntry) {
   }
 }
 
+function revealImportedEntryIfHidden(entries: readonly ThemeEntry[]) {
+  if (entries.length === 0) {
+    return;
+  }
+  const anyHidden = entries.some((entry) => {
+    const query = searchQuery.value.trim().toLowerCase();
+    if (activeFilter.value === "dark" && entry.definition.appearance !== "dark") {
+      return true;
+    }
+    if (activeFilter.value === "light" && entry.definition.appearance !== "light") {
+      return true;
+    }
+    if (query) {
+      const haystack = [
+        entry.definition.name,
+        entry.definition.id,
+        entry.definition.family ?? "",
+        entry.definition.author ?? "",
+        entry.definition.description ?? "",
+        ...(entry.definition.tags ?? []),
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!haystack.includes(query)) {
+        return true;
+      }
+    }
+    return false;
+  });
+
+  if (anyHidden) {
+    searchQuery.value = "";
+    activeFilter.value = "all";
+  }
+}
+
+function finalizeImportFeedback(
+  imported: ThemeEntry[],
+  failures: string[],
+) {
+  revealImportedEntryIfHidden(imported);
+  const importedNames = imported.map((e) => e.definition.name);
+  const singleOrLatest = imported[imported.length - 1];
+
+  if (failures.length > 0 && importedNames.length === 0) {
+    statusNotice.value = {
+      kind: "error",
+      text: failures.join(" · "),
+    };
+  } else if (failures.length > 0) {
+    statusNotice.value = {
+      kind: "error",
+      text: `Imported ${importedNames.join(", ")}. Failed: ${failures.join(" · ")}`,
+      applyEntry: singleOrLatest,
+    };
+  } else if (importedNames.length > 0) {
+    statusNotice.value = {
+      kind: "success",
+      text:
+        importedNames.length === 1
+          ? `Imported "${importedNames[0]}".`
+          : `Imported ${importedNames.length} themes: ${importedNames.join(", ")}.`,
+      applyEntry: singleOrLatest,
+    };
+  }
+}
+
 function triggerFileImport() {
   fileInputRef.value?.click();
 }
@@ -301,43 +516,61 @@ async function importFiles(files: FileList | File[]) {
   }
 
   isImporting.value = true;
-  const importedNames: string[] = [];
+  pendingImportOverwrite.value = null;
+  const imported: ThemeEntry[] = [];
+  const collisions: PendingImportItem[] = [];
   const failures: string[] = [];
 
   try {
     for (const file of list) {
-      if (!file.name.toLowerCase().endsWith(".json") && file.type !== "application/json") {
+      if (
+        !file.name.toLowerCase().endsWith(".json") &&
+        file.type !== "application/json"
+      ) {
         failures.push(`${file.name}: expected a .json theme file`);
         continue;
       }
+
       const rawJson = await file.text();
+      const prepared = prepareImportedThemePayload(rawJson, file.name);
+      if (!prepared.ok) {
+        failures.push(
+          `${file.name}: ${prepared.errors[0] ?? "Invalid theme file"}`,
+        );
+        continue;
+      }
+
+      const existing = findThemeById(prepared.payload.id, props.allThemes);
+      if (existing) {
+        collisions.push({
+          fileName: file.name,
+          rawJson,
+          payload: prepared.payload,
+          existing,
+        });
+        continue;
+      }
+
       const result = await props.importThemeJson(rawJson, file.name);
       if (result.ok) {
-        importedNames.push(result.entry.definition.name);
+        imported.push(result.entry);
       } else {
-        failures.push(`${file.name}: ${result.errors[0] ?? "Invalid theme file"}`);
+        failures.push(
+          `${file.name}: ${result.errors[0] ?? "Invalid theme file"}`,
+        );
       }
     }
 
-    if (failures.length > 0 && importedNames.length === 0) {
-      statusNotice.value = {
-        kind: "error",
-        text: failures.join(" · "),
+    if (collisions.length > 0) {
+      pendingImportOverwrite.value = {
+        collisions,
+        alreadyImported: imported,
+        failures,
       };
-    } else if (failures.length > 0) {
-      statusNotice.value = {
-        kind: "error",
-        text: `Imported ${importedNames.join(", ")}. Failed: ${failures.join(" · ")}`,
-      };
-    } else if (importedNames.length > 0) {
-      statusNotice.value = {
-        kind: "success",
-        text:
-          importedNames.length === 1
-            ? `Imported "${importedNames[0]}".`
-            : `Imported ${importedNames.length} themes: ${importedNames.join(", ")}.`,
-      };
+      return;
     }
+
+    finalizeImportFeedback(imported, failures);
   } catch (cause) {
     statusNotice.value = {
       kind: "error",
@@ -346,6 +579,55 @@ async function importFiles(files: FileList | File[]) {
   } finally {
     isImporting.value = false;
   }
+}
+
+async function confirmPendingOverwrite() {
+  const pending = pendingImportOverwrite.value;
+  if (!pending || isImporting.value) {
+    return;
+  }
+  isImporting.value = true;
+  const imported = [...pending.alreadyImported];
+  const failures = [...pending.failures];
+
+  try {
+    for (const item of pending.collisions) {
+      const result = await props.importThemeJson(item.rawJson, item.fileName);
+      if (result.ok) {
+        imported.push(result.entry);
+      } else {
+        failures.push(
+          `${item.fileName}: ${result.errors[0] ?? "Invalid theme file"}`,
+        );
+      }
+    }
+    pendingImportOverwrite.value = null;
+    finalizeImportFeedback(imported, failures);
+  } catch (cause) {
+    statusNotice.value = {
+      kind: "error",
+      text: `Import failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+    };
+  } finally {
+    isImporting.value = false;
+  }
+}
+
+function cancelPendingOverwrite() {
+  const pending = pendingImportOverwrite.value;
+  pendingImportOverwrite.value = null;
+  if (pending && (pending.alreadyImported.length > 0 || pending.failures.length > 0)) {
+    finalizeImportFeedback(pending.alreadyImported, pending.failures);
+  }
+}
+
+function onApplyNoticeEntry() {
+  const entry = statusNotice.value?.applyEntry;
+  if (!entry) {
+    return;
+  }
+  statusNotice.value = null;
+  onCardClick(entry);
 }
 
 async function onFileSelected(event: Event) {
@@ -392,14 +674,28 @@ function resetDragState() {
   dragDepth.value = 0;
 }
 
+function onWindowKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    if (confirmingDeleteId.value) {
+      event.preventDefault();
+      confirmingDeleteId.value = null;
+    } else if (pendingImportOverwrite.value) {
+      event.preventDefault();
+      cancelPendingOverwrite();
+    }
+  }
+}
+
 onMounted(() => {
   window.addEventListener("dragend", resetDragState);
   window.addEventListener("blur", resetDragState);
+  window.addEventListener("keydown", onWindowKeydown);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("dragend", resetDragState);
   window.removeEventListener("blur", resetDragState);
+  window.removeEventListener("keydown", onWindowKeydown);
 });
 
 async function handleOpenFolder() {
@@ -503,7 +799,10 @@ async function handleRefresh() {
               </svg>
               Light theme
             </span>
-            <span v-if="systemAppearance === 'light'" class="slot-active-tag">
+            <span v-if="lightSlotMissing" class="slot-warn-tag">
+              Fallback active
+            </span>
+            <span v-else-if="systemAppearance === 'light'" class="slot-active-tag">
               Active
             </span>
           </div>
@@ -518,7 +817,7 @@ async function handleRefresh() {
               <i :style="{ background: lightSlotTheme.resolved.palette.accentSecondary }" />
             </span>
             <AppSelect
-              :model-value="lightThemeId"
+              :model-value="effectiveLightSelectId"
               :options="lightSelectOptions"
               size="sm"
               label="Light appearance theme"
@@ -545,7 +844,10 @@ async function handleRefresh() {
               </svg>
               Dark theme
             </span>
-            <span v-if="systemAppearance === 'dark'" class="slot-active-tag">
+            <span v-if="darkSlotMissing" class="slot-warn-tag">
+              Fallback active
+            </span>
+            <span v-else-if="systemAppearance === 'dark'" class="slot-active-tag">
               Active
             </span>
           </div>
@@ -560,7 +862,7 @@ async function handleRefresh() {
               <i :style="{ background: darkSlotTheme.resolved.palette.accentSecondary }" />
             </span>
             <AppSelect
-              :model-value="darkThemeId"
+              :model-value="effectiveDarkSelectId"
               :options="darkSelectOptions"
               size="sm"
               label="Dark appearance theme"
@@ -569,6 +871,50 @@ async function handleRefresh() {
               @update:model-value="onSlotChange('dark', $event)"
             />
           </div>
+        </div>
+      </div>
+
+      <!-- Opposite-polarity feedback when system sync is enabled -->
+      <div
+        v-if="oppositeSlotNotice && syncThemeWithSystem"
+        class="opposite-slot-bar"
+        role="status"
+      >
+        <div class="opposite-slot-copy">
+          Saved <strong>{{ oppositeSlotNotice.entry.definition.name }}</strong>
+          to your
+          <strong>{{ oppositeSlotNotice.slot === "light" ? "Light" : "Dark" }}</strong>
+          slot (system is currently
+          {{ systemAppearance === "dark" ? "Dark" : "Light" }}).
+        </div>
+        <div class="opposite-slot-actions">
+          <AppButton
+            size="sm"
+            variant="secondary"
+            @click="onToggleOppositePreview"
+          >
+            {{
+              previewOverrideId === oppositeSlotNotice.entry.definition.id
+                ? "Exit Preview"
+                : `Preview ${oppositeSlotNotice.slot === "light" ? "Light" : "Dark"}`
+            }}
+          </AppButton>
+          <AppButton
+            size="sm"
+            variant="primary"
+            :disabled="disabled"
+            @click="onSwitchToManualNow"
+          >
+            Switch to Manual Now
+          </AppButton>
+          <button
+            type="button"
+            class="pair-dismiss"
+            aria-label="Dismiss slot notice"
+            @click="dismissOppositeNotice"
+          >
+            ×
+          </button>
         </div>
       </div>
 
@@ -711,22 +1057,83 @@ async function handleRefresh() {
       </div>
     </div>
 
+    <!-- Import overwrite confirmation card -->
+    <section
+      v-if="pendingImportOverwrite"
+      class="overwrite-card"
+      role="alert"
+      aria-label="Confirm theme overwrite"
+    >
+      <div class="overwrite-copy">
+        <strong>
+          {{
+            pendingImportOverwrite.collisions.length === 1
+              ? `Overwrite existing theme "${pendingImportOverwrite.collisions[0].existing.definition.name}"?`
+              : `Overwrite ${pendingImportOverwrite.collisions.length} existing themes?`
+          }}
+        </strong>
+        <p>
+          <template
+            v-for="(item, idx) in pendingImportOverwrite.collisions"
+            :key="item.payload.id"
+          >
+            <span v-if="idx > 0">, </span>
+            <code>{{ item.payload.id }}.json</code>
+            ({{
+              item.existing.source === "builtin"
+                ? "overrides built-in"
+                : "replaces custom file"
+            }})
+          </template>
+        </p>
+      </div>
+      <div class="overwrite-actions">
+        <AppButton
+          size="sm"
+          variant="ghost"
+          :disabled="isImporting"
+          @click="cancelPendingOverwrite"
+        >
+          Cancel
+        </AppButton>
+        <AppButton
+          size="sm"
+          variant="danger"
+          :loading="isImporting"
+          @click="confirmPendingOverwrite"
+        >
+          Overwrite & Import
+        </AppButton>
+      </div>
+    </section>
+
     <!-- Import / action inline feedback -->
     <div
       v-if="statusNotice"
       class="inline-notice"
       :class="`inline-notice--${statusNotice.kind}`"
-      role="status"
+      :role="statusNotice.kind === 'error' ? 'alert' : 'status'"
     >
       <span>{{ statusNotice.text }}</span>
-      <button
-        type="button"
-        class="inline-notice-close"
-        aria-label="Dismiss notification"
-        @click="statusNotice = null"
-      >
-        ×
-      </button>
+      <div class="inline-notice-actions">
+        <AppButton
+          v-if="statusNotice.applyEntry"
+          size="sm"
+          variant="secondary"
+          :disabled="disabled"
+          @click="onApplyNoticeEntry"
+        >
+          Apply
+        </AppButton>
+        <button
+          type="button"
+          class="inline-notice-close"
+          aria-label="Dismiss notification"
+          @click="statusNotice = null"
+        >
+          ×
+        </button>
+      </div>
     </div>
 
     <!-- Inline diagnostics for broken custom theme .json files -->
@@ -854,6 +1261,7 @@ async function handleRefresh() {
             <span class="delete-prompt">Delete file?</span>
             <div class="delete-prompt-btns">
               <button
+                :ref="(el) => setDeleteCancelRef(entry.definition.id, el)"
                 type="button"
                 class="card-action-btn"
                 :disabled="deletingId === entry.definition.id"
@@ -890,6 +1298,15 @@ async function handleRefresh() {
               @click.stop="emit('editTheme', entry)"
             >
               Edit
+            </button>
+
+            <button
+              type="button"
+              class="card-action-btn"
+              title="Copy theme JSON to clipboard"
+              @click.stop="onCopyJson(entry)"
+            >
+              Copy
             </button>
 
             <button
@@ -1120,6 +1537,12 @@ async function handleRefresh() {
   color: var(--st-ui-accent);
 }
 
+.slot-warn-tag {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--st-ui-warning);
+}
+
 .slot-picker-row {
   display: flex;
   align-items: center;
@@ -1146,6 +1569,32 @@ async function handleRefresh() {
 .slot-select {
   flex: 1;
   min-width: 0;
+}
+
+.opposite-slot-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--st-ui-accent) 44%, var(--st-ui-border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--st-ui-accent) 12%, transparent);
+  font-size: 11.5px;
+  color: var(--st-ui-fg);
+}
+
+.opposite-slot-copy {
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.opposite-slot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .pair-chip-bar {
@@ -1299,7 +1748,48 @@ async function handleRefresh() {
   color: var(--st-ui-fg-muted);
 }
 
-/* ── Inline Notice & Diagnostics ────────────────────────────────────── */
+/* ── Overwrite Confirmation, Inline Notice & Diagnostics ────────────── */
+
+.overwrite-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--st-ui-warning) 52%, var(--st-ui-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--st-ui-warning) 12%, transparent);
+  font-size: 12px;
+}
+
+.overwrite-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.overwrite-copy p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--st-ui-fg-muted);
+}
+
+.overwrite-copy code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--st-ui-surface);
+  color: var(--st-ui-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+}
+
+.overwrite-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
 
 .inline-notice {
   display: flex;
@@ -1322,6 +1812,13 @@ async function handleRefresh() {
   border: 1px solid color-mix(in srgb, var(--st-ui-danger) 42%, var(--st-ui-border));
   background: color-mix(in srgb, var(--st-ui-danger) 12%, transparent);
   color: var(--st-ui-fg);
+}
+
+.inline-notice-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
 }
 
 .inline-notice-close {
