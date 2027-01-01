@@ -9,6 +9,11 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io;
 use std::rc::Rc;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Duration;
 
 use core_foundation::base::TCFType;
 use core_foundation::mach_port::CFMachPort;
@@ -20,13 +25,17 @@ use core_graphics::event::{
 use foreign_types::ForeignType;
 use tauri::AppHandle;
 
-use crate::keystroke::{forward_key, log, report_error};
+use crate::keystroke::{
+    forward_key_with_modifiers, log, mark_listening, report_error, update_secure_input_state,
+};
 
 const EVENT_TAP_ERROR: &str = concat!(
-    "Could not create the keyboard event tap. ",
-    "Grant Keytastrophe Accessibility and Input Monitoring permission in ",
-    "System Settings → Privacy & Security, then restart the app."
+    "Could not start keyboard capture. ",
+    "Grant Keytastrophe Input Monitoring permission in ",
+    "System Settings → Privacy & Security → Input Monitoring, then relaunch Keytastrophe."
 );
+
+const SECURE_INPUT_POLL_INTERVAL: Duration = Duration::from_millis(1200);
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -37,6 +46,82 @@ unsafe extern "C" {
         unicode_string: *mut u16,
     );
     fn CGEventTapEnable(tap: *mut c_void, enable: bool);
+    fn CGEventTapIsEnabled(tap: *mut c_void) -> bool;
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
+/// Thread-safe handle to the active `CFMachPort` and `CFRunLoop` so the
+/// macOS wake observer can re-enable or restart a stalled tap after sleep.
+struct ActiveTap {
+    port: CFMachPort,
+    run_loop: CFRunLoop,
+}
+
+// SAFETY: `CFMachPort` (`CGEventTapEnable`/`CGEventTapIsEnabled`) and
+// `CFRunLoop` (`CFRunLoopStop`) are documented thread-safe CoreFoundation/CG APIs.
+unsafe impl Send for ActiveTap {}
+
+static ACTIVE_TAP: Mutex<Option<ActiveTap>> = Mutex::new(None);
+static WAKE_RESPAWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+static WAKE_RESET_MODIFIERS: AtomicBool = AtomicBool::new(false);
+static SECURE_MONITOR_STARTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_secure_input_enabled() -> bool {
+    // SAFETY: `IsSecureEventInputEnabled` queries the global WindowServer
+    // secure input flag and takes no arguments.
+    unsafe { IsSecureEventInputEnabled() != 0 }
+}
+
+pub(crate) fn start_secure_input_monitor(app: AppHandle) {
+    if SECURE_MONITOR_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let spawn_result = std::thread::Builder::new()
+        .name("secure-input-monitor".into())
+        .spawn(move || {
+            loop {
+                let active = is_secure_input_enabled();
+                update_secure_input_state(&app, active);
+                std::thread::sleep(SECURE_INPUT_POLL_INTERVAL);
+            }
+        });
+
+    if let Err(error) = spawn_result {
+        SECURE_MONITOR_STARTED.store(false, Ordering::Release);
+        log(format!("could not start secure input monitor: {error}"));
+    }
+}
+
+/// Called from `NSWorkspaceDidWakeNotification` after macOS wakes from sleep.
+/// Re-enables the `CGEventTap`, resets held modifier state, and triggers a clean
+/// tap recreation if the mach port was invalidated across sleep.
+pub(crate) fn on_system_wake(_app: &AppHandle) {
+    WAKE_RESET_MODIFIERS.store(true, Ordering::Release);
+
+    let guard = ACTIVE_TAP
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(active) = guard.as_ref() else {
+        return;
+    };
+
+    // SAFETY: `active.port` is a retained `CFMachPort` owned by the live tap.
+    let enabled = unsafe {
+        let port_ptr = active.port.as_concrete_TypeRef() as *mut c_void;
+        CGEventTapEnable(port_ptr, true);
+        CGEventTapIsEnabled(port_ptr)
+    };
+
+    if !enabled {
+        log("event tap disabled after wake; recreating tap");
+        WAKE_RESPAWN_REQUESTED.store(true, Ordering::Release);
+        active.run_loop.stop();
+    }
 }
 
 pub(crate) fn spawn(app: AppHandle) -> io::Result<()> {
@@ -44,57 +129,87 @@ pub(crate) fn spawn(app: AppHandle) -> io::Result<()> {
 }
 
 fn listen(app: AppHandle) {
-    // Shared so the callback can re-enable the tap after macOS disables it
-    // (timeout or secure input). A raw tap cannot reference itself while it is
-    // being constructed, so the port is stored after creation.
-    let tap_port: Rc<RefCell<Option<CFMachPort>>> = Rc::new(RefCell::new(None));
-    let tap_port_for_callback = Rc::clone(&tap_port);
-    let modifiers = RefCell::new(ModifierTracker::default());
-    let app_for_callback = app.clone();
+    loop {
+        WAKE_RESPAWN_REQUESTED.store(false, Ordering::Release);
 
-    // SAFETY: the callback owns everything it captures (`'static`), and the
-    // tap is dropped before this function returns.
-    let tap = unsafe {
-        CGEventTap::new_unchecked(
-            CGEventTapLocation::HID,
-            CGEventTapPlacement::HeadInsertEventTap,
-            CGEventTapOptions::ListenOnly,
-            vec![CGEventType::KeyDown, CGEventType::FlagsChanged],
-            move |_proxy, event_type, event| {
-                handle_event(
-                    &app_for_callback,
-                    &tap_port_for_callback,
-                    &modifiers,
-                    event_type,
-                    event,
-                );
-                CallbackResult::Keep
-            },
-        )
-    };
+        // Shared so the callback can re-enable the tap after macOS disables it
+        // (timeout or secure input). A raw tap cannot reference itself while it is
+        // being constructed, so the port is stored after creation.
+        let tap_port: Rc<RefCell<Option<CFMachPort>>> = Rc::new(RefCell::new(None));
+        let tap_port_for_callback = Rc::clone(&tap_port);
+        let modifiers = RefCell::new(ModifierTracker::default());
+        let app_for_callback = app.clone();
 
-    let tap = match tap {
-        Ok(tap) => tap,
-        Err(()) => {
-            report_error(&app, EVENT_TAP_ERROR);
+        // SAFETY: the callback owns everything it captures (`'static`), and the
+        // tap is dropped before this loop iteration ends.
+        let tap = unsafe {
+            CGEventTap::new_unchecked(
+                CGEventTapLocation::HID,
+                CGEventTapPlacement::HeadInsertEventTap,
+                CGEventTapOptions::ListenOnly,
+                vec![CGEventType::KeyDown, CGEventType::FlagsChanged],
+                move |_proxy, event_type, event| {
+                    handle_event(
+                        &app_for_callback,
+                        &tap_port_for_callback,
+                        &modifiers,
+                        event_type,
+                        event,
+                    );
+                    CallbackResult::Keep
+                },
+            )
+        };
+
+        let tap = match tap {
+            Ok(tap) => tap,
+            Err(()) => {
+                report_error(&app, EVENT_TAP_ERROR);
+                return;
+            }
+        };
+
+        let mach_port = tap.mach_port().clone();
+        *tap_port.borrow_mut() = Some(mach_port.clone());
+
+        let source = match tap.mach_port().create_runloop_source(0) {
+            Ok(source) => source,
+            Err(()) => {
+                report_error(&app, "Could not create the event tap run loop.");
+                return;
+            }
+        };
+
+        let run_loop = CFRunLoop::get_current();
+        run_loop.add_source(&source, unsafe { kCFRunLoopCommonModes });
+        tap.enable();
+
+        {
+            let mut active = ACTIVE_TAP
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *active = Some(ActiveTap {
+                port: mach_port,
+                run_loop: run_loop.clone(),
+            });
+        }
+
+        mark_listening(&app);
+        log("keystroke listener started");
+        CFRunLoop::run_current();
+
+        {
+            let mut active = ACTIVE_TAP
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *active = None;
+        }
+        run_loop.remove_source(&source, unsafe { kCFRunLoopCommonModes });
+
+        if !WAKE_RESPAWN_REQUESTED.swap(false, Ordering::AcqRel) {
             return;
         }
-    };
-
-    *tap_port.borrow_mut() = Some(tap.mach_port().clone());
-
-    let source = match tap.mach_port().create_runloop_source(0) {
-        Ok(source) => source,
-        Err(()) => {
-            report_error(&app, "Could not create the event tap run loop.");
-            return;
-        }
-    };
-
-    CFRunLoop::get_current().add_source(&source, unsafe { kCFRunLoopCommonModes });
-    tap.enable();
-    log("keystroke listener started");
-    CFRunLoop::run_current();
+    }
 }
 
 fn handle_event(
@@ -104,6 +219,12 @@ fn handle_event(
     event_type: CGEventType,
     event: &CGEvent,
 ) {
+    if WAKE_RESET_MODIFIERS.swap(false, Ordering::AcqRel)
+        && let Ok(mut tracker) = modifiers.try_borrow_mut()
+    {
+        tracker.reset();
+    }
+
     match event_type {
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
             if let Ok(mut tracker) = modifiers.try_borrow_mut() {
@@ -119,8 +240,8 @@ fn handle_event(
             }
         }
         _ => {
-            if let Some(key) = key_name(event_type, event, modifiers) {
-                forward_key(app, key);
+            if let Some((key, chord_modifiers)) = resolve_event(event_type, event, modifiers) {
+                forward_key_with_modifiers(app, key, chord_modifiers);
             }
         }
     }
@@ -206,6 +327,25 @@ impl ModifierTracker {
     }
 }
 
+/// Extracts canonical held modifier names from `CGEventFlags` in macOS
+/// conventional order (`Control`, `Option`, `Shift`, `Command`).
+fn active_chord_modifiers(flags: CGEventFlags) -> Vec<String> {
+    let mut mods = Vec::with_capacity(4);
+    if flags.contains(CGEventFlags::CGEventFlagControl) {
+        mods.push("Control".to_string());
+    }
+    if flags.contains(CGEventFlags::CGEventFlagAlternate) {
+        mods.push("Option".to_string());
+    }
+    if flags.contains(CGEventFlags::CGEventFlagShift) {
+        mods.push("Shift".to_string());
+    }
+    if flags.contains(CGEventFlags::CGEventFlagCommand) {
+        mods.push("Command".to_string());
+    }
+    mods
+}
+
 fn modifier_descriptor(code: i64) -> Option<(&'static str, CGEventFlags)> {
     Some(match code {
         56 | 60 => ("Shift", CGEventFlags::CGEventFlagShift),
@@ -218,11 +358,11 @@ fn modifier_descriptor(code: i64) -> Option<(&'static str, CGEventFlags)> {
     })
 }
 
-fn key_name(
+fn resolve_event(
     event_type: CGEventType,
     event: &CGEvent,
     modifiers: &RefCell<ModifierTracker>,
-) -> Option<String> {
+) -> Option<(String, Vec<String>)> {
     let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
     let flags = event.get_flags();
 
@@ -230,10 +370,12 @@ fn key_name(
         return modifiers
             .borrow_mut()
             .on_flags_changed(code, flags)
-            .map(str::to_string);
+            .map(|name| (name.to_string(), Vec::new()));
     }
 
-    resolve_key_down(code, flags, unicode_text(event))
+    let key = resolve_key_down(code, flags, unicode_text(event))?;
+    let chord_modifiers = active_chord_modifiers(flags);
+    Some((key, chord_modifiers))
 }
 
 fn resolve_key_down(code: i64, flags: CGEventFlags, unicode: Option<String>) -> Option<String> {
@@ -411,6 +553,34 @@ fn special_key_name(code: i64) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_chord_modifiers_extracts_canonical_order() {
+        assert!(active_chord_modifiers(CGEventFlags::CGEventFlagNull).is_empty());
+
+        let all = CGEventFlags::CGEventFlagCommand
+            | CGEventFlags::CGEventFlagShift
+            | CGEventFlags::CGEventFlagAlternate
+            | CGEventFlags::CGEventFlagControl;
+        assert_eq!(
+            active_chord_modifiers(all),
+            vec!["Control", "Option", "Shift", "Command"]
+        );
+
+        let cmd_shift = CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagShift;
+        assert_eq!(active_chord_modifiers(cmd_shift), vec!["Shift", "Command"]);
+
+        // Caps Lock and Fn alone do not become chord modifiers.
+        let non_chord = CGEventFlags::CGEventFlagAlphaShift | CGEventFlags::CGEventFlagSecondaryFn;
+        assert!(active_chord_modifiers(non_chord).is_empty());
+    }
+
+    #[test]
+    fn secure_input_query_is_safe_off_main_thread() {
+        // Verify IsSecureEventInputEnabled does not trap on a background thread on macOS 26+.
+        let result = std::thread::spawn(is_secure_input_enabled).join();
+        assert!(result.is_ok());
+    }
 
     #[test]
     fn special_keys_have_readable_names() {

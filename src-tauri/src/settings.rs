@@ -4,6 +4,9 @@
 //! Rust owns the canonical state. Every mutation syncs the tray menu and
 //! broadcasts `settings-changed` to all windows, while `paused` is mirrored
 //! into an `AtomicBool` so the global keystroke listener reads it lock-free.
+//! All writes to `settings.json` are serialized through `disk_write_lock` with
+//! unique temporary filenames so debounced drag saves and IPC mutations can
+//! never race or overwrite newer settings with stale snapshots.
 
 use std::{
     fs, io,
@@ -18,7 +21,14 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::{keystroke::log, themes, tray, windows};
+use crate::{
+    keystroke::log,
+    shortcuts::{
+        self, DEFAULT_SHORTCUT_TOGGLE_HUD, DEFAULT_SHORTCUT_TOGGLE_PAUSE, sanitize_stored_shortcut,
+        validate_shortcut,
+    },
+    themes, tray, windows,
+};
 
 pub(crate) const MIN_KEY_COUNT: u8 = 3;
 pub(crate) const MAX_KEY_COUNT: u8 = 10;
@@ -39,6 +49,8 @@ const CURRENT_SCHEMA_VERSION: u32 = 1;
 const CHANGED_EVENT: &str = "settings-changed";
 const FILE_NAME: &str = "settings.json";
 const POSITION_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
+
+static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -78,7 +90,7 @@ pub(crate) struct SavedPosition {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(crate) struct Settings {
     pub(crate) window_visible: bool,
     /// While paused, keystrokes are dropped before they reach any window.
@@ -98,6 +110,11 @@ pub(crate) struct Settings {
     pub(crate) sync_theme_with_system: bool,
     pub(crate) light_theme_id: String,
     pub(crate) dark_theme_id: String,
+    pub(crate) uppercase_letters: bool,
+    pub(crate) chord_grouping: bool,
+    pub(crate) global_shortcuts_enabled: bool,
+    pub(crate) shortcut_toggle_pause: String,
+    pub(crate) shortcut_toggle_hud: String,
 }
 
 impl Default for Settings {
@@ -119,6 +136,11 @@ impl Default for Settings {
             sync_theme_with_system: true,
             light_theme_id: DEFAULT_LIGHT_THEME_ID.to_string(),
             dark_theme_id: DEFAULT_DARK_THEME_ID.to_string(),
+            uppercase_letters: true,
+            chord_grouping: true,
+            global_shortcuts_enabled: true,
+            shortcut_toggle_pause: DEFAULT_SHORTCUT_TOGGLE_PAUSE.to_string(),
+            shortcut_toggle_hud: DEFAULT_SHORTCUT_TOGGLE_HUD.to_string(),
         }
     }
 }
@@ -142,6 +164,11 @@ pub(crate) struct SettingsPatch {
     pub(crate) sync_theme_with_system: Option<bool>,
     pub(crate) light_theme_id: Option<String>,
     pub(crate) dark_theme_id: Option<String>,
+    pub(crate) uppercase_letters: Option<bool>,
+    pub(crate) chord_grouping: Option<bool>,
+    pub(crate) global_shortcuts_enabled: Option<bool>,
+    pub(crate) shortcut_toggle_pause: Option<String>,
+    pub(crate) shortcut_toggle_hud: Option<String>,
 }
 
 /// Persisted subset of [`Settings`] written to `<app_config_dir>/settings.json`.
@@ -165,6 +192,11 @@ struct StoredSettings {
     sync_theme_with_system: bool,
     light_theme_id: String,
     dark_theme_id: String,
+    uppercase_letters: bool,
+    chord_grouping: bool,
+    global_shortcuts_enabled: bool,
+    shortcut_toggle_pause: String,
+    shortcut_toggle_hud: String,
     saved_position: Option<SavedPosition>,
 }
 
@@ -186,6 +218,11 @@ impl Default for StoredSettings {
             sync_theme_with_system: true,
             light_theme_id: DEFAULT_LIGHT_THEME_ID.to_string(),
             dark_theme_id: DEFAULT_DARK_THEME_ID.to_string(),
+            uppercase_letters: true,
+            chord_grouping: true,
+            global_shortcuts_enabled: true,
+            shortcut_toggle_pause: DEFAULT_SHORTCUT_TOGGLE_PAUSE.to_string(),
+            shortcut_toggle_hud: DEFAULT_SHORTCUT_TOGGLE_HUD.to_string(),
             saved_position: None,
         }
     }
@@ -209,6 +246,11 @@ impl StoredSettings {
             sync_theme_with_system: settings.sync_theme_with_system,
             light_theme_id: settings.light_theme_id.clone(),
             dark_theme_id: settings.dark_theme_id.clone(),
+            uppercase_letters: settings.uppercase_letters,
+            chord_grouping: settings.chord_grouping,
+            global_shortcuts_enabled: settings.global_shortcuts_enabled,
+            shortcut_toggle_pause: settings.shortcut_toggle_pause.clone(),
+            shortcut_toggle_hud: settings.shortcut_toggle_hud.clone(),
             saved_position,
         }
     }
@@ -231,6 +273,17 @@ impl StoredSettings {
             sync_theme_with_system: self.sync_theme_with_system,
             light_theme_id: sanitize_theme_id(self.light_theme_id, DEFAULT_LIGHT_THEME_ID),
             dark_theme_id: sanitize_theme_id(self.dark_theme_id, DEFAULT_DARK_THEME_ID),
+            uppercase_letters: self.uppercase_letters,
+            chord_grouping: self.chord_grouping,
+            global_shortcuts_enabled: self.global_shortcuts_enabled,
+            shortcut_toggle_pause: sanitize_stored_shortcut(
+                self.shortcut_toggle_pause,
+                DEFAULT_SHORTCUT_TOGGLE_PAUSE,
+            ),
+            shortcut_toggle_hud: sanitize_stored_shortcut(
+                self.shortcut_toggle_hud,
+                DEFAULT_SHORTCUT_TOGGLE_HUD,
+            ),
         };
         (settings, self.saved_position)
     }
@@ -243,6 +296,9 @@ struct InnerSettings {
 
 pub(crate) struct SettingsState {
     inner: Mutex<InnerSettings>,
+    /// Serializes all disk writes & state commits so debounced drag saves can
+    /// never race or overwrite newer IPC mutations.
+    disk_write_lock: Mutex<()>,
     paused: AtomicBool,
     position_save_gen: AtomicU64,
     position_save_scheduled: AtomicBool,
@@ -262,6 +318,7 @@ impl SettingsState {
                 settings,
                 saved_position,
             }),
+            disk_write_lock: Mutex::new(()),
             paused: AtomicBool::new(paused),
             position_save_gen: AtomicU64::new(0),
             position_save_scheduled: AtomicBool::new(false),
@@ -284,6 +341,12 @@ impl SettingsState {
     fn lock(&self) -> MutexGuard<'_, InnerSettings> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn lock_disk(&self) -> MutexGuard<'_, ()> {
+        self.disk_write_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -294,6 +357,7 @@ struct PatchOutcome {
     click_through_changed: bool,
     position_preset_changed: bool,
     geometry_changed: bool,
+    shortcuts_changed: bool,
     persisted_changed: bool,
 }
 
@@ -399,6 +463,21 @@ fn apply_patch_to_values(
     if let Some(dark_theme_id) = patch.dark_theme_id.as_deref() {
         next.dark_theme_id = validate_patch_theme_id("darkThemeId", dark_theme_id)?;
     }
+    if let Some(uppercase_letters) = patch.uppercase_letters {
+        next.uppercase_letters = uppercase_letters;
+    }
+    if let Some(chord_grouping) = patch.chord_grouping {
+        next.chord_grouping = chord_grouping;
+    }
+    if let Some(global_shortcuts_enabled) = patch.global_shortcuts_enabled {
+        next.global_shortcuts_enabled = global_shortcuts_enabled;
+    }
+    if let Some(shortcut_toggle_pause) = patch.shortcut_toggle_pause.as_deref() {
+        next.shortcut_toggle_pause = validate_shortcut(shortcut_toggle_pause)?;
+    }
+    if let Some(shortcut_toggle_hud) = patch.shortcut_toggle_hud.as_deref() {
+        next.shortcut_toggle_hud = validate_shortcut(shortcut_toggle_hud)?;
+    }
 
     let visibility_changed =
         patch.window_visible.is_some() && next.window_visible != current.window_visible;
@@ -406,6 +485,9 @@ fn apply_patch_to_values(
         patch.click_through.is_some() && next.click_through != current.click_through;
     let position_preset_changed = patch.hud_position.is_some();
     let geometry_changed = next.key_count != current.key_count || next.hud_size != current.hud_size;
+    let shortcuts_changed = next.global_shortcuts_enabled != current.global_shortcuts_enabled
+        || next.shortcut_toggle_pause != current.shortcut_toggle_pause
+        || next.shortcut_toggle_hud != current.shortcut_toggle_hud;
 
     let persisted_changed = StoredSettings::from_state(&next, next_saved_position)
         != StoredSettings::from_state(current, current_saved_position);
@@ -417,6 +499,7 @@ fn apply_patch_to_values(
         click_through_changed,
         position_preset_changed,
         geometry_changed,
+        shortcuts_changed,
         persisted_changed,
     })
 }
@@ -471,6 +554,15 @@ fn read_stored_from_path(path: &Path) -> Option<StoredSettings> {
         .ok()
 }
 
+fn unique_temp_path(path: &Path) -> PathBuf {
+    let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(FILE_NAME);
+    path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()))
+}
+
 fn write_stored_atomic(path: &Path, stored: &StoredSettings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
@@ -484,7 +576,7 @@ fn write_stored_atomic(path: &Path, stored: &StoredSettings) -> Result<(), Strin
     let json = serde_json::to_vec_pretty(stored)
         .map_err(|error| format!("Could not serialize settings: {error}"))?;
 
-    let temp_path = path.with_extension("json.tmp");
+    let temp_path = unique_temp_path(path);
     fs::write(&temp_path, json).map_err(|error| {
         format!(
             "Could not write temporary settings file {}: {error}",
@@ -503,7 +595,7 @@ fn write_stored_atomic(path: &Path, stored: &StoredSettings) -> Result<(), Strin
     Ok(())
 }
 
-fn save_to_disk(
+fn save_to_disk_unlocked(
     app: &AppHandle,
     settings: &Settings,
     saved_position: Option<SavedPosition>,
@@ -513,13 +605,25 @@ fn save_to_disk(
     write_stored_atomic(&path, &stored)
 }
 
-fn commit_and_broadcast(
+/// Persists (when `persist == true`), commits in-memory state, bumps
+/// `position_save_gen` under `disk_write_lock`, then syncs the tray & emits
+/// `settings-changed`. Because `disk_write_lock` spans disk persistence and
+/// generation bumping, a pending `settings-position-save` worker can never
+/// collide on temporary files or overwrite newer settings with a stale snapshot.
+fn persist_and_commit(
     app: &AppHandle,
     settings: Settings,
     saved_position: Option<SavedPosition>,
-) -> Settings {
+    persist: bool,
+) -> Result<Settings, String> {
     {
         let state = app.state::<SettingsState>();
+        let _disk_guard = state.lock_disk();
+
+        if persist {
+            save_to_disk_unlocked(app, &settings, saved_position)?;
+        }
+
         let mut inner = state.lock();
         inner.settings = settings.clone();
         inner.saved_position = saved_position;
@@ -532,7 +636,7 @@ fn commit_and_broadcast(
         log(format!("could not broadcast settings: {error}"));
     }
 
-    settings
+    Ok(settings)
 }
 
 pub(crate) fn current(app: &AppHandle) -> Settings {
@@ -549,13 +653,13 @@ pub(crate) fn show_window(app: &AppHandle, visible: bool) -> Result<Settings, St
     windows::set_hud_visible(app, visible).map_err(|error| error.to_string())?;
     let (mut next, saved_position) = app.state::<SettingsState>().snapshot();
     next.window_visible = visible;
-    Ok(commit_and_broadcast(app, next, saved_position))
+    persist_and_commit(app, next, saved_position, false)
 }
 
 pub(crate) fn pause(app: &AppHandle, paused: bool) -> Settings {
     let (mut next, saved_position) = app.state::<SettingsState>().snapshot();
     next.paused = paused;
-    commit_and_broadcast(app, next, saved_position)
+    persist_and_commit(app, next, saved_position, false).unwrap_or_else(|_| current(app))
 }
 
 pub(crate) fn set_click_through(app: &AppHandle, enabled: bool) -> Result<Settings, String> {
@@ -583,8 +687,7 @@ pub(crate) fn reset_hud_position(app: &AppHandle) -> Result<Settings, String> {
     )
     .map_err(|error| error.to_string())?;
 
-    save_to_disk(app, &next, next_saved_position)?;
-    Ok(commit_and_broadcast(app, next, next_saved_position))
+    persist_and_commit(app, next, next_saved_position, true)
 }
 
 pub(crate) fn saved_hud_position(app: &AppHandle) -> Option<SavedPosition> {
@@ -616,15 +719,22 @@ pub(crate) fn save_hud_position(app: &AppHandle, x: i32, y: i32) {
                 let state = app_handle.state::<SettingsState>();
                 let gen_before = state.position_save_gen.load(Ordering::Acquire);
                 std::thread::sleep(POSITION_SAVE_DEBOUNCE);
-                let gen_after = state.position_save_gen.load(Ordering::Acquire);
-                if gen_before != gen_after {
-                    continue;
-                }
 
-                let (settings, saved_position) = state.snapshot();
-                if let Err(error) = save_to_disk(&app_handle, &settings, saved_position) {
-                    log(format!("could not persist HUD position: {error}"));
-                }
+                let gen_after = {
+                    let _disk_guard = state.lock_disk();
+                    let gen_now = state.position_save_gen.load(Ordering::Acquire);
+                    if gen_before != gen_now {
+                        continue;
+                    }
+
+                    let (settings, saved_position) = state.snapshot();
+                    if let Err(error) =
+                        save_to_disk_unlocked(&app_handle, &settings, saved_position)
+                    {
+                        log(format!("could not persist HUD position: {error}"));
+                    }
+                    gen_now
+                };
 
                 state
                     .position_save_scheduled
@@ -657,8 +767,8 @@ pub(crate) fn handle_deleted_theme(
         return Ok(None);
     }
 
-    save_to_disk(app, &next, saved_position)?;
-    Ok(Some(commit_and_broadcast(app, next, saved_position)))
+    let committed = persist_and_commit(app, next, saved_position, true)?;
+    Ok(Some(committed))
 }
 
 fn apply_patch(app: &AppHandle, patch: SettingsPatch) -> Result<Settings, String> {
@@ -666,7 +776,11 @@ fn apply_patch(app: &AppHandle, patch: SettingsPatch) -> Result<Settings, String
     let mut outcome = apply_patch_to_values(&current_settings, current_saved_position, &patch)?;
 
     if outcome.click_through_changed {
-        windows::apply_hud_click_through(app, outcome.settings.click_through)
+        // Only apply click-through immediately when the keystroke listener is
+        // not currently displaying an interactive error recovery state.
+        let effective_click_through =
+            outcome.settings.click_through && !crate::keystroke::is_in_error(app);
+        windows::apply_hud_click_through(app, effective_click_through)
             .map_err(|error| error.to_string())?;
     }
 
@@ -699,15 +813,19 @@ fn apply_patch(app: &AppHandle, patch: SettingsPatch) -> Result<Settings, String
 
     let persisted_changed =
         outcome.persisted_changed || outcome.saved_position != current_saved_position;
-    if persisted_changed {
-        save_to_disk(app, &outcome.settings, outcome.saved_position)?;
-    }
-
-    Ok(commit_and_broadcast(
+    let shortcuts_changed = outcome.shortcuts_changed;
+    let committed = persist_and_commit(
         app,
         outcome.settings,
         outcome.saved_position,
-    ))
+        persisted_changed,
+    )?;
+
+    if shortcuts_changed {
+        shortcuts::sync(app, &committed);
+    }
+
+    Ok(committed)
 }
 
 #[tauri::command]
@@ -742,14 +860,15 @@ pub(crate) fn reset_settings(app: AppHandle) -> Result<Settings, String> {
     .map_err(|error| error.to_string())?;
     windows::set_hud_visible(&app, defaults.window_visible).map_err(|error| error.to_string())?;
 
-    save_to_disk(&app, &defaults, None)?;
-    Ok(commit_and_broadcast(&app, defaults, None))
+    let committed = persist_and_commit(&app, defaults, None, true)?;
+    shortcuts::sync(&app, &committed);
+    Ok(committed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicU64;
+    use std::sync::{Arc, atomic::AtomicU64};
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -764,7 +883,7 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_snake_and_camel_key_count() {
+    fn migrates_legacy_snake_and_camel_key_count_with_v1_defaults() {
         let snake: StoredSettings = serde_json::from_str(r#"{"key_count": 8}"#).unwrap();
         let (settings, saved) = snake.into_sanitized();
         assert_eq!(settings.key_count, 8);
@@ -773,6 +892,14 @@ mod tests {
         assert_eq!(settings.theme_id, DEFAULT_THEME_ID);
         assert_eq!(settings.light_theme_id, DEFAULT_LIGHT_THEME_ID);
         assert_eq!(settings.dark_theme_id, DEFAULT_DARK_THEME_ID);
+        assert!(settings.uppercase_letters);
+        assert!(settings.chord_grouping);
+        assert!(settings.global_shortcuts_enabled);
+        assert_eq!(
+            settings.shortcut_toggle_pause,
+            DEFAULT_SHORTCUT_TOGGLE_PAUSE
+        );
+        assert_eq!(settings.shortcut_toggle_hud, DEFAULT_SHORTCUT_TOGGLE_HUD);
         assert!(settings.window_visible);
         assert!(!settings.paused);
         assert!(saved.is_none());
@@ -792,6 +919,8 @@ mod tests {
                 "themeId": "../evil",
                 "lightThemeId": "BAD THEME",
                 "darkThemeId": "dracula",
+                "shortcutTogglePause": "Invalid+++Shortcut",
+                "shortcutToggleHud": "",
                 "showOnStartup": false
             }"#,
         )
@@ -804,6 +933,11 @@ mod tests {
         assert_eq!(settings.theme_id, DEFAULT_THEME_ID);
         assert_eq!(settings.light_theme_id, DEFAULT_LIGHT_THEME_ID);
         assert_eq!(settings.dark_theme_id, "dracula");
+        assert_eq!(
+            settings.shortcut_toggle_pause,
+            DEFAULT_SHORTCUT_TOGGLE_PAUSE
+        );
+        assert_eq!(settings.shortcut_toggle_hud, "");
         assert!(!settings.show_on_startup);
         assert!(!settings.window_visible);
         assert!(!settings.paused);
@@ -823,6 +957,11 @@ mod tests {
                 hud_position: Some(HudPositionPreset::TopRight),
                 auto_hide_ms: Some(3000),
                 theme_id: Some("tokyo-night".to_string()),
+                uppercase_letters: Some(false),
+                chord_grouping: Some(false),
+                global_shortcuts_enabled: Some(false),
+                shortcut_toggle_pause: Some("".to_string()),
+                shortcut_toggle_hud: Some("CommandOrControl+Shift+K".to_string()),
                 ..Default::default()
             },
         )
@@ -833,12 +972,21 @@ mod tests {
         assert_eq!(outcome.settings.hud_position, HudPositionPreset::TopRight);
         assert_eq!(outcome.settings.auto_hide_ms, 3000);
         assert_eq!(outcome.settings.theme_id, "tokyo-night");
+        assert!(!outcome.settings.uppercase_letters);
+        assert!(!outcome.settings.chord_grouping);
+        assert!(!outcome.settings.global_shortcuts_enabled);
+        assert_eq!(outcome.settings.shortcut_toggle_pause, "");
+        assert_eq!(
+            outcome.settings.shortcut_toggle_hud,
+            "CommandOrControl+Shift+K"
+        );
         assert!(outcome.saved_position.is_none());
         assert!(outcome.position_preset_changed);
         assert!(outcome.geometry_changed);
+        assert!(outcome.shortcuts_changed);
         assert!(outcome.persisted_changed);
 
-        // Reject invalid autoHideMs, NaN opacity, and bad theme IDs.
+        // Reject invalid autoHideMs, NaN opacity, bad theme IDs, and bad shortcuts.
         assert!(
             apply_patch_to_values(
                 &current,
@@ -872,6 +1020,17 @@ mod tests {
             )
             .is_err()
         );
+        assert!(
+            apply_patch_to_values(
+                &current,
+                None,
+                &SettingsPatch {
+                    shortcut_toggle_pause: Some("BogusMod+123".to_string()),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -885,6 +1044,11 @@ mod tests {
             click_through: true,
             auto_hide_ms: 5000,
             theme_id: "catppuccin-mocha".to_string(),
+            uppercase_letters: false,
+            chord_grouping: false,
+            global_shortcuts_enabled: false,
+            shortcut_toggle_pause: "CommandOrControl+Alt+P".to_string(),
+            shortcut_toggle_hud: "".to_string(),
             paused: true, // runtime-only: must not persist
             ..Default::default()
         };
@@ -893,7 +1057,6 @@ mod tests {
         let stored = StoredSettings::from_state(&settings, saved_pos);
         write_stored_atomic(&path, &stored).unwrap();
 
-        assert!(!path.with_extension("json.tmp").exists());
         let loaded = read_stored_from_path(&path).unwrap();
         assert_eq!(loaded.schema_version, CURRENT_SCHEMA_VERSION);
         let (restored, restored_pos) = loaded.into_sanitized();
@@ -904,10 +1067,61 @@ mod tests {
         assert!(restored.click_through);
         assert_eq!(restored.auto_hide_ms, 5000);
         assert_eq!(restored.theme_id, "catppuccin-mocha");
+        assert!(!restored.uppercase_letters);
+        assert!(!restored.chord_grouping);
+        assert!(!restored.global_shortcuts_enabled);
+        assert_eq!(restored.shortcut_toggle_pause, "CommandOrControl+Alt+P");
+        assert_eq!(restored.shortcut_toggle_hud, "");
         assert!(!restored.paused);
         assert_eq!(restored_pos, saved_pos);
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn concurrent_atomic_saves_never_collide_or_corrupt_settings_file() {
+        let path = Arc::new(temp_settings_file());
+        let lock = Arc::new(Mutex::new(()));
+
+        let mut handles = Vec::new();
+        for worker in 0..8u8 {
+            let path = Arc::clone(&path);
+            let lock = Arc::clone(&lock);
+            handles.push(std::thread::spawn(move || {
+                for iter in 0..16u32 {
+                    let settings = Settings {
+                        key_count: MIN_KEY_COUNT + (worker % 5),
+                        ..Default::default()
+                    };
+                    let stored = StoredSettings::from_state(
+                        &settings,
+                        Some(SavedPosition {
+                            x: i32::from(worker) * 100 + iter as i32,
+                            y: iter as i32,
+                        }),
+                    );
+                    let _guard = lock.lock().unwrap();
+                    write_stored_atomic(&path, &stored).unwrap();
+                }
+            }));
+        }
+
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        // File must be valid JSON with no leftover temp files.
+        let loaded = read_stored_from_path(&path).expect("valid settings.json");
+        assert!(loaded.key_count >= MIN_KEY_COUNT && loaded.key_count <= MAX_KEY_COUNT);
+        let dir = path.parent().unwrap();
+        let leftover_temps: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_temps.is_empty());
+
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -983,12 +1197,22 @@ mod tests {
             "syncThemeWithSystem",
             "lightThemeId",
             "darkThemeId",
+            "uppercaseLetters",
+            "chordGrouping",
+            "globalShortcutsEnabled",
+            "shortcutTogglePause",
+            "shortcutToggleHud",
         ] {
             assert!(obj.contains_key(key), "missing expected key '{key}'");
         }
-        assert_eq!(obj.len(), 16);
+        assert_eq!(obj.len(), 21);
         assert_eq!(obj["hudSize"], "medium");
         assert_eq!(obj["hudPosition"], "bottom-center");
         assert_eq!(obj["keyLabelStyle"], "auto");
+        assert_eq!(obj["uppercaseLetters"], true);
+        assert_eq!(obj["chordGrouping"], true);
+        assert_eq!(obj["globalShortcutsEnabled"], true);
+        assert_eq!(obj["shortcutTogglePause"], DEFAULT_SHORTCUT_TOGGLE_PAUSE);
+        assert_eq!(obj["shortcutToggleHud"], DEFAULT_SHORTCUT_TOGGLE_HUD);
     }
 }

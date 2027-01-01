@@ -1,4 +1,4 @@
-//! Keystroke stream state and the Tauri command that starts it.
+//! Keystroke stream state, Secure Event Input notifications, and Tauri commands.
 
 use std::{
     io,
@@ -9,18 +9,32 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, ipc::Channel};
+use tauri::{AppHandle, Emitter, Manager, ipc::Channel};
 
-use crate::listener;
+use crate::{listener, settings, tray, windows};
 
 const LOG_PREFIX: &str = "[keytastrophe]";
+pub(crate) const RETRY_REQUESTED_EVENT: &str = "keystroke:retry-requested";
+pub(crate) const SECURE_INPUT_EVENT: &str = "keystroke:secure-input";
 
 /// Messages streamed from Rust to the frontend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum KeystrokeStreamEvent {
-    Key(String),
-    Error(String),
+    Key {
+        data: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<String>,
+    },
+    Error {
+        data: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SecureInputPayload {
+    pub(crate) active: bool,
 }
 
 /// Shared listener state for the application.
@@ -30,6 +44,10 @@ pub(crate) struct KeystrokeState {
     channel: Mutex<Option<Channel<KeystrokeStreamEvent>>>,
     /// OS listeners run forever, so start at most one.
     listener_started: AtomicBool,
+    /// Tracks whether the listener currently failed (e.g. missing permissions).
+    in_error: AtomicBool,
+    /// Last observed macOS Secure Event Input state.
+    secure_input_active: AtomicBool,
 }
 
 impl KeystrokeState {
@@ -60,6 +78,18 @@ impl KeystrokeState {
         self.listener_started.store(false, Ordering::SeqCst);
     }
 
+    pub(crate) fn is_in_error(&self) -> bool {
+        self.in_error.load(Ordering::Acquire)
+    }
+
+    fn set_in_error(&self, value: bool) -> bool {
+        self.in_error.swap(value, Ordering::AcqRel)
+    }
+
+    pub(crate) fn set_secure_input(&self, active: bool) -> bool {
+        self.secure_input_active.swap(active, Ordering::AcqRel) != active
+    }
+
     fn ensure_started(&self, spawn: impl FnOnce() -> io::Result<()>) -> Result<(), String> {
         // Already listening: only the channel needed to be replaced.
         if !self.claim_listener() {
@@ -79,29 +109,81 @@ pub(crate) fn log(message: impl std::fmt::Display) {
     eprintln!("{LOG_PREFIX} {message}");
 }
 
-pub(crate) fn forward_key(app: &AppHandle, key: String) {
+pub(crate) fn is_in_error(app: &AppHandle) -> bool {
+    app.try_state::<KeystrokeState>()
+        .is_some_and(|state| state.is_in_error())
+}
+
+/// Called by platform listeners once the OS hook/tap is confirmed live.
+pub(crate) fn mark_listening(app: &AppHandle) {
+    let was_error = app
+        .try_state::<KeystrokeState>()
+        .is_some_and(|state| state.set_in_error(false));
+
+    let current = settings::current(app);
+    if current.click_through
+        && let Err(error) = windows::apply_hud_click_through(app, true)
+    {
+        log(format!("could not restore HUD click-through: {error}"));
+    }
+
+    if was_error {
+        tray::sync(app, &current);
+    }
+}
+
+pub(crate) fn forward_key_with_modifiers(app: &AppHandle, key: String, modifiers: Vec<String>) {
     if key.is_empty() {
         return;
     }
 
     // Paused keys are dropped here so they never reach a web view.
-    if crate::settings::is_paused(app) {
+    if settings::is_paused(app) {
         return;
     }
 
     app.state::<KeystrokeState>()
-        .send(KeystrokeStreamEvent::Key(key));
+        .send(KeystrokeStreamEvent::Key {
+            data: key,
+            modifiers,
+        });
+}
+
+#[allow(dead_code)]
+pub(crate) fn forward_key(app: &AppHandle, key: String) {
+    forward_key_with_modifiers(app, key, Vec::new());
 }
 
 pub(crate) fn report_error(app: &AppHandle, message: impl Into<String>) {
     let message = message.into();
     log(&message);
 
+    // Ensure HUD Retry / Settings buttons remain clickable even when
+    // click-through was persisted from a previous session.
+    if let Err(error) = windows::apply_hud_click_through(app, false) {
+        log(format!(
+            "could not disable HUD click-through during error state: {error}"
+        ));
+    }
+
     let state = app.state::<KeystrokeState>();
+    state.set_in_error(true);
     // Release before sending the error so an immediate frontend retry always
     // sees the listener as stopped and spawns a fresh one.
     state.release_listener();
-    state.send(KeystrokeStreamEvent::Error(message));
+    state.send(KeystrokeStreamEvent::Error { data: message });
+
+    let current = settings::current(app);
+    tray::sync(app, &current);
+}
+
+pub(crate) fn update_secure_input_state(app: &AppHandle, active: bool) {
+    let changed = app
+        .try_state::<KeystrokeState>()
+        .is_some_and(|state| state.set_secure_input(active));
+    if changed && let Err(error) = app.emit(SECURE_INPUT_EVENT, SecureInputPayload { active }) {
+        log(format!("could not emit secure input state: {error}"));
+    }
 }
 
 #[tauri::command]
@@ -111,7 +193,40 @@ pub(crate) fn start_keystroke_stream(
 ) -> Result<(), String> {
     let state = app.state::<KeystrokeState>();
     state.connect(channel);
-    state.ensure_started(|| listener::spawn(app.clone()))
+
+    let result = state.ensure_started(|| listener::spawn(app.clone()));
+    if let Err(error) = result {
+        let _ = windows::apply_hud_click_through(&app, false);
+        state.set_in_error(true);
+        tray::sync(&app, &settings::current(&app));
+        return Err(error);
+    }
+
+    // If reconnecting to an already-healthy listener, ensure persisted click-through
+    // state is restored.
+    if !state.is_in_error() {
+        let current = settings::current(&app);
+        if current.click_through {
+            let _ = windows::apply_hud_click_through(&app, true);
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn retry_keystroke_stream(app: AppHandle) -> Result<(), String> {
+    app.emit_to(windows::HUD_LABEL, RETRY_REQUESTED_EVENT, ())
+        .map_err(|error| format!("Could not request keystroke stream retry: {error}"))
+}
+
+#[tauri::command]
+pub(crate) fn get_secure_input_state(app: AppHandle) -> bool {
+    let active = listener::is_secure_input_enabled();
+    if let Some(state) = app.try_state::<KeystrokeState>() {
+        state.secure_input_active.store(active, Ordering::Release);
+    }
+    active
 }
 
 #[cfg(test)]
@@ -124,14 +239,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stream_events_serialize_with_camel_case_tags() {
-        let key_json = serde_json::to_value(KeystrokeStreamEvent::Key("Command".into())).unwrap();
+    fn stream_events_serialize_with_camel_case_tags_and_optional_modifiers() {
+        let standalone_json = serde_json::to_value(KeystrokeStreamEvent::Key {
+            data: "Command".into(),
+            modifiers: Vec::new(),
+        })
+        .unwrap();
         assert_eq!(
-            key_json,
+            standalone_json,
             serde_json::json!({ "kind": "key", "data": "Command" })
         );
 
-        let err_json = serde_json::to_value(KeystrokeStreamEvent::Error("denied".into())).unwrap();
+        let chord_json = serde_json::to_value(KeystrokeStreamEvent::Key {
+            data: "c".into(),
+            modifiers: vec!["Command".into()],
+        })
+        .unwrap();
+        assert_eq!(
+            chord_json,
+            serde_json::json!({ "kind": "key", "data": "c", "modifiers": ["Command"] })
+        );
+
+        let err_json = serde_json::to_value(KeystrokeStreamEvent::Error {
+            data: "denied".into(),
+        })
+        .unwrap();
         assert_eq!(
             err_json,
             serde_json::json!({ "kind": "error", "data": "denied" })
@@ -183,6 +315,15 @@ mod tests {
     }
 
     #[test]
+    fn secure_input_state_transitions_are_deduplicated() {
+        let state = KeystrokeState::default();
+        assert!(!state.set_secure_input(false));
+        assert!(state.set_secure_input(true));
+        assert!(!state.set_secure_input(true));
+        assert!(state.set_secure_input(false));
+    }
+
+    #[test]
     fn channel_mutex_recovers_cleanly_after_poisoning() {
         let state = Arc::new(KeystrokeState::default());
         let state_for_panic = Arc::clone(&state);
@@ -196,6 +337,9 @@ mod tests {
 
         // Locking and sending after poisoning must not panic.
         assert!(state.lock_channel().is_none());
-        state.send(KeystrokeStreamEvent::Key("a".into()));
+        state.send(KeystrokeStreamEvent::Key {
+            data: "a".into(),
+            modifiers: Vec::new(),
+        });
     }
 }

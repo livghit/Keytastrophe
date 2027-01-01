@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSInputMonitoringUsageDescription</key>
+	<string>Keytastrophe observes global keystrokes locally to display them in the floating HUD overlay. Keystrokes are never recorded or transmitted.</string>
+	<key>NSAccessibilityUsageDescription</key>
+	<string>Keytastrophe can optionally use Accessibility access to keep keyboard capture reliable alongside macOS system shortcuts.</string>
+</dict>
+</plist>

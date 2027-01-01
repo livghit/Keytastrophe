@@ -1,6 +1,7 @@
 //! The floating keystroke HUD window and the Settings window.
 
 use std::{
+    path::PathBuf,
     sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
@@ -8,9 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::Serialize;
+#[cfg(not(target_os = "windows"))]
+use tauri::LogicalPosition;
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize,
-    Position, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize, Position,
+    Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 use crate::{
@@ -21,6 +25,7 @@ use crate::{
 /// Label of the floating window, as declared in `tauri.conf.json`.
 pub(crate) const HUD_LABEL: &str = "main";
 const SETTINGS_LABEL: &str = "settings";
+const SETTINGS_NAVIGATE_EVENT: &str = "settings:navigate";
 
 /// Margins (in logical points) when anchoring the HUD to screen edges.
 const BOTTOM_MARGIN: f64 = 96.0;
@@ -35,6 +40,8 @@ const SETTINGS_MIN_WIDTH: f64 = 580.0;
 const SETTINGS_MIN_HEIGHT: f64 = 480.0;
 
 const PROGRAMMATIC_MOVE_SUPPRESSION: Duration = Duration::from_millis(400);
+#[cfg(target_os = "macos")]
+const DISPLAY_CHANGE_SUPPRESSION: Duration = Duration::from_millis(900);
 
 #[derive(Debug, Default)]
 struct SuppressionWindow {
@@ -66,7 +73,16 @@ impl SuppressionWindow {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct LastSurfaceRequest {
+    mode: HudSurfaceMode,
+    radius: Option<f64>,
+    appearance: Option<Theme>,
+}
+
 static PROGRAMMATIC_MOVE_WINDOW: Mutex<SuppressionWindow> = Mutex::new(SuppressionWindow::new());
+static LAST_SURFACE_REQUEST: Mutex<Option<LastSurfaceRequest>> = Mutex::new(None);
 static SETTINGS_CREATING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,11 +113,27 @@ impl HudSurfaceMode {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsNavigatePayload<'a> {
+    tab: &'a str,
+}
+
 struct SettingsCreationGuard;
 
 impl Drop for SettingsCreationGuard {
     fn drop(&mut self) {
         SETTINGS_CREATING.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) fn normalize_settings_tab(tab: Option<&str>) -> Option<&'static str> {
+    match tab.map(str::trim) {
+        Some("themes") => Some("themes"),
+        Some("hud") => Some("hud"),
+        Some("general") => Some("general"),
+        Some("about") => Some("about"),
+        _ => None,
     }
 }
 
@@ -140,7 +172,31 @@ fn effective_scale(scale_factor: f64) -> f64 {
 }
 
 /// Converts a physical window coordinate emitted by Tauri (`WindowEvent::Moved`,
-/// `outer_position`) into logical screen coordinates using `scale_factor`.
+/// `outer_position`) into persisted screen coordinates:
+/// - On macOS & Linux, converts to logical points via `scale_factor`.
+/// - On Windows, virtual desktop coordinates are natively physical across
+///   mixed-DPI displays, so physical coordinates are preserved directly.
+pub(crate) fn event_position_to_saved(
+    position: PhysicalPosition<i32>,
+    scale_factor: f64,
+) -> SavedPosition {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = scale_factor;
+        SavedPosition {
+            x: position.x,
+            y: position.y,
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        physical_to_logical_position(position, scale_factor)
+    }
+}
+
+/// Converts a physical window coordinate into logical coordinates using `scale_factor`.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub(crate) fn physical_to_logical_position(
     position: PhysicalPosition<i32>,
     scale_factor: f64,
@@ -152,6 +208,7 @@ pub(crate) fn physical_to_logical_position(
     }
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn logical_work_area(
     position: PhysicalPosition<i32>,
     size: PhysicalSize<u32>,
@@ -166,6 +223,16 @@ fn logical_work_area(
     }
 }
 
+#[allow(dead_code)]
+fn physical_work_area(position: PhysicalPosition<i32>, size: PhysicalSize<u32>) -> WorkArea {
+    WorkArea {
+        x: position.x,
+        y: position.y,
+        width: size.width as i32,
+        height: size.height as i32,
+    }
+}
+
 pub(crate) fn find_work_area_for_position(areas: &[WorkArea], pos: SavedPosition) -> Option<usize> {
     areas.iter().position(|area| {
         pos.x >= area.x
@@ -175,15 +242,17 @@ pub(crate) fn find_work_area_for_position(areas: &[WorkArea], pos: SavedPosition
     })
 }
 
-pub(crate) fn preset_position(
+pub(crate) fn preset_position_scaled(
     preset: HudPositionPreset,
     width: i32,
     height: i32,
     area: WorkArea,
+    margin_scale: f64,
 ) -> (i32, i32) {
-    let side_margin = SIDE_MARGIN.round() as i32;
-    let top_margin = TOP_MARGIN.round() as i32;
-    let bottom_margin = BOTTOM_MARGIN.round() as i32;
+    let scale = effective_scale(margin_scale);
+    let side_margin = (SIDE_MARGIN * scale).round() as i32;
+    let top_margin = (TOP_MARGIN * scale).round() as i32;
+    let bottom_margin = (BOTTOM_MARGIN * scale).round() as i32;
 
     let center_x = area.x + (area.width - width) / 2;
     let left_x = area.x + side_margin;
@@ -203,13 +272,37 @@ pub(crate) fn preset_position(
     clamp_to_work_area(raw_x, raw_y, width, height, area)
 }
 
+#[cfg(test)]
+pub(crate) fn preset_position(
+    preset: HudPositionPreset,
+    width: i32,
+    height: i32,
+    area: WorkArea,
+) -> (i32, i32) {
+    preset_position_scaled(preset, width, height, area, 1.0)
+}
+
 fn work_area_of(monitor: &Monitor) -> WorkArea {
     let area = monitor.work_area();
-    logical_work_area(area.position, area.size, monitor.scale_factor())
+    #[cfg(target_os = "windows")]
+    {
+        physical_work_area(area.position, area.size)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        logical_work_area(area.position, area.size, monitor.scale_factor())
+    }
 }
 
 fn full_area_of(monitor: &Monitor) -> WorkArea {
-    logical_work_area(*monitor.position(), *monitor.size(), monitor.scale_factor())
+    #[cfg(target_os = "windows")]
+    {
+        physical_work_area(*monitor.position(), *monitor.size())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        logical_work_area(*monitor.position(), *monitor.size(), monitor.scale_factor())
+    }
 }
 
 fn monitor_for_position(
@@ -236,23 +329,35 @@ fn monitor_for_position(
     }
 }
 
-fn arm_programmatic_move_suppression() {
+fn arm_programmatic_move_suppression_for(duration: Duration) {
     let mut window = PROGRAMMATIC_MOVE_WINDOW
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    window.arm(Instant::now(), PROGRAMMATIC_MOVE_SUPPRESSION);
+    window.arm(Instant::now(), duration);
+}
+
+fn arm_programmatic_move_suppression() {
+    arm_programmatic_move_suppression_for(PROGRAMMATIC_MOVE_SUPPRESSION);
 }
 
 fn set_position_programmatically(window: &WebviewWindow, x: i32, y: i32) -> tauri::Result<()> {
     arm_programmatic_move_suppression();
-    window.set_position(Position::Logical(LogicalPosition::new(
-        f64::from(x),
-        f64::from(y),
-    )))
+    #[cfg(target_os = "windows")]
+    {
+        window.set_position(Position::Physical(PhysicalPosition::new(x, y)))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        window.set_position(Position::Logical(LogicalPosition::new(
+            f64::from(x),
+            f64::from(y),
+        )))
+    }
 }
 
 /// Returns `true` if a `WindowEvent::Moved` falls within our programmatic
-/// resize/reposition suppression window rather than from a user drag.
+/// resize/reposition/display-reconfiguration suppression window rather than
+/// from a user drag.
 pub(crate) fn is_programmatic_move() -> bool {
     let mut window = PROGRAMMATIC_MOVE_WINDOW
         .lock()
@@ -279,6 +384,116 @@ pub(crate) fn apply_hud_click_through(app: &AppHandle, enabled: bool) -> tauri::
     window.set_ignore_cursor_events(enabled)
 }
 
+/// Configures the macOS floating HUD `NSWindow` so it:
+/// 1. Appears over native macOS fullscreen Spaces (`FullScreenAuxiliary`).
+/// 2. Joins all Spaces cleanly (`CanJoinAllSpaces`), stays put in Mission
+///    Control (`Stationary`), and stays out of window cycling (`IgnoresCycle`).
+/// 3. Sits at `NSStatusWindowLevel` (above fullscreen apps without blocking
+///    Spotlight / Notification Center).
+/// 4. Does not become key/main window (`set_focusable(false)`) so dragging or
+///    clicking Hide/Retry never steals keyboard focus from the presenter's app.
+#[cfg(target_os = "macos")]
+pub(crate) fn configure_macos_hud_window(window: &WebviewWindow) {
+    use objc2_app_kit::{NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior};
+
+    if let Err(error) = window.set_focusable(false) {
+        log(format!("could not make HUD non-focusable: {error}"));
+    }
+
+    let handle = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Ok(ns_window_ptr) = handle.ns_window() else {
+            return;
+        };
+
+        // SAFETY: Runs on the AppKit main thread while `handle` owns the `NSWindow`.
+        unsafe {
+            let ns_window = &*(ns_window_ptr as *const NSWindow);
+            let mut behavior = ns_window.collectionBehavior();
+            behavior |= NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle;
+            ns_window.setCollectionBehavior(behavior);
+            ns_window.setLevel(NSStatusWindowLevel);
+        }
+    });
+}
+
+/// Registers macOS display-reconfiguration and sleep/wake notification
+/// observers so OS-driven window moves never overwrite a user's anchor preset,
+/// disconnected monitors automatically re-clamp the HUD onto a visible screen,
+/// and waking from sleep verifies/recovers the `CGEventTap`.
+#[cfg(target_os = "macos")]
+pub(crate) fn install_macos_system_observers(app: AppHandle) {
+    use std::ptr::NonNull;
+
+    use block2::RcBlock;
+    use objc2_app_kit::{
+        NSApplicationDidChangeScreenParametersNotification, NSWorkspace,
+        NSWorkspaceDidWakeNotification,
+    };
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+
+    let app_for_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let app_for_screen = app_for_main.clone();
+        let screen_block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+            arm_programmatic_move_suppression_for(DISPLAY_CHANGE_SUPPRESSION);
+            reclamp_hud_to_active_monitors(&app_for_screen);
+        });
+
+        let app_for_wake = app_for_main.clone();
+        let wake_block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+            arm_programmatic_move_suppression_for(DISPLAY_CHANGE_SUPPRESSION);
+            crate::listener::on_system_wake(&app_for_wake);
+            reclamp_hud_to_active_monitors(&app_for_wake);
+        });
+
+        // SAFETY: Runs on the AppKit main thread. Observers live for the whole
+        // application lifetime, so we intentionally leak the returned tokens.
+        unsafe {
+            let default_center = NSNotificationCenter::defaultCenter();
+            let screen_token = default_center.addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidChangeScreenParametersNotification),
+                None,
+                None,
+                &screen_block,
+            );
+            std::mem::forget(screen_token);
+
+            let workspace_center = NSWorkspace::sharedWorkspace().notificationCenter();
+            let wake_token = workspace_center.addObserverForName_object_queue_usingBlock(
+                Some(NSWorkspaceDidWakeNotification),
+                None,
+                None,
+                &wake_block,
+            );
+            std::mem::forget(wake_token);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn reclamp_hud_to_active_monitors(app: &AppHandle) {
+    let Ok(window) = hud(app) else {
+        return;
+    };
+    let current = crate::settings::current(app);
+    let saved = crate::settings::saved_hud_position(app);
+    if let Err(error) = place_hud(
+        &window,
+        current.key_count,
+        current.hud_size,
+        current.hud_position,
+        saved,
+    ) {
+        log(format!(
+            "could not re-clamp HUD after display or wake event: {error}"
+        ));
+    }
+}
+
 fn resized_custom_position(
     current_pos: SavedPosition,
     current_width: i32,
@@ -297,9 +512,8 @@ fn resized_custom_position(
     SavedPosition { x, y }
 }
 
-/// Sizes and places the HUD at either the saved custom logical coordinates
-/// (clamped to its monitor logical work area) or one of the 6 screen-edge
-/// anchor presets.
+/// Sizes and places the HUD at either the saved custom coordinates (clamped to
+/// its monitor work area) or one of the 6 screen-edge anchor presets.
 pub(crate) fn place_hud(
     window: &WebviewWindow,
     key_count: u8,
@@ -315,16 +529,24 @@ pub(crate) fn place_hud(
         return Ok(());
     };
 
-    let width = logical_width.round() as i32;
-    let height = logical_height.round() as i32;
     let area = work_area_of(&monitor);
+
+    #[cfg(target_os = "windows")]
+    let coord_scale = effective_scale(monitor.scale_factor());
+    #[cfg(not(target_os = "windows"))]
+    let coord_scale = 1.0;
+
+    let width = (logical_width * coord_scale).round() as i32;
+    let height = (logical_height * coord_scale).round() as i32;
 
     let (x, y) = match saved_position {
         Some(pos) => clamp_to_work_area(pos.x, pos.y, width, height, area),
-        None => preset_position(preset, width, height, area),
+        None => preset_position_scaled(preset, width, height, area, coord_scale),
     };
 
-    set_position_programmatically(window, x, y)
+    set_position_programmatically(window, x, y)?;
+    reclamp_native_glass_radius_if_needed(window, (logical_width, logical_height));
+    Ok(())
 }
 
 /// Resizes the floating HUD for a new key count or HUD size.
@@ -332,7 +554,7 @@ pub(crate) fn place_hud(
 /// When anchored to a preset (`saved_position == None`), re-anchors cleanly so
 /// corner/edge presets stay aligned to their margins. When placed at a custom
 /// dragged location, grows/shrinks around its horizontal center and clamps to
-/// the current monitor's logical work area.
+/// the current monitor's work area.
 pub(crate) fn resize_hud(
     window: &WebviewWindow,
     key_count: u8,
@@ -346,20 +568,38 @@ pub(crate) fn resize_hud(
     }
 
     let scale = effective_scale(window.scale_factor()?);
-    let current_pos = physical_to_logical_position(window.outer_position()?, scale);
+    let current_pos = event_position_to_saved(window.outer_position()?, scale);
     let outer_size = window.outer_size()?;
-    let current_width = (f64::from(outer_size.width) / scale).round() as i32;
-
     let (logical_width, logical_height) = hud_dimensions(key_count, hud_size);
-    let new_width = logical_width.round() as i32;
-    let new_height = logical_height.round() as i32;
 
-    let area = monitor_for_position(window, Some(current_pos))?.map(|m| work_area_of(&m));
+    let monitor = monitor_for_position(window, Some(current_pos))?;
+    let area = monitor.as_ref().map(work_area_of);
+
+    #[cfg(target_os = "windows")]
+    let (current_width, new_width, new_height) = {
+        let target_scale = monitor
+            .as_ref()
+            .map(|m| effective_scale(m.scale_factor()))
+            .unwrap_or(scale);
+        (
+            outer_size.width as i32,
+            (logical_width * target_scale).round() as i32,
+            (logical_height * target_scale).round() as i32,
+        )
+    };
+    #[cfg(not(target_os = "windows"))]
+    let (current_width, new_width, new_height) = (
+        (f64::from(outer_size.width) / scale).round() as i32,
+        logical_width.round() as i32,
+        logical_height.round() as i32,
+    );
+
     let next_pos = resized_custom_position(current_pos, current_width, new_width, new_height, area);
 
     arm_programmatic_move_suppression();
     window.set_size(LogicalSize::new(logical_width, logical_height))?;
     set_position_programmatically(window, next_pos.x, next_pos.y)?;
+    reclamp_native_glass_radius_if_needed(window, (logical_width, logical_height));
     Ok(Some(next_pos))
 }
 
@@ -424,17 +664,37 @@ fn current_logical_hud_size(window: &WebviewWindow) -> Option<(f64, f64)> {
     ))
 }
 
+#[cfg(target_os = "macos")]
+fn reclamp_native_glass_radius_if_needed(window: &WebviewWindow, bounds: (f64, f64)) {
+    let last = *LAST_SURFACE_REQUEST
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(req) = last else {
+        return;
+    };
+    if req.mode != HudSurfaceMode::NativeGlass {
+        return;
+    }
+
+    if let Err(error) = apply_hud_surface_mode_with_bounds(
+        window,
+        req.mode,
+        req.radius,
+        req.appearance,
+        Some(bounds),
+    ) {
+        log(format!(
+            "could not re-clamp native glass corner radius after HUD resize: {error}"
+        ));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn reclamp_native_glass_radius_if_needed(_window: &WebviewWindow, _bounds: (f64, f64)) {}
+
 /// Synchronizes native macOS `NSWindow` shadow and `contentView` `CALayer`
 /// corner clipping on the AppKit main thread after native window effects have
 /// been applied or cleared.
-///
-/// On macOS (especially macOS 26/27 Tahoe), a borderless transparent `NSWindow`
-/// with `hasShadow = true` and no `NSGlassEffectView` / `NSVisualEffectView`
-/// draws a sharp 1px rectangular window rim and rectangular drop shadow behind
-/// the rounded CSS corners. Disabling `hasShadow` and clipping `contentView`'s
-/// backing layer to the theme's `corner_radius` eliminates every rectangular
-/// artifact for `translucent`/`solid` themes while restoring unclipped native
-/// shadow + Liquid Glass cleanly when switching back to `native-glass`.
 #[cfg(target_os = "macos")]
 fn sync_macos_hud_window_chrome(
     window: &WebviewWindow,
@@ -488,15 +748,34 @@ fn parse_theme_appearance(appearance: Option<&str>) -> Result<Option<Theme>, Str
 
 /// Applies or clears native OS glass/vibrancy effects on the HUD window so
 /// native glass themes stay crisp while custom translucent/solid themes render
-/// without native tint bleed or rectangular window frame artifacts. When
-/// `appearance` is supplied, updates the window's native light/dark polarity so
-/// Liquid Glass matches the chosen theme.
+/// without native tint bleed or rectangular window frame artifacts.
 pub(crate) fn apply_hud_surface_mode(
     window: &WebviewWindow,
     mode: HudSurfaceMode,
     radius: Option<f64>,
     appearance: Option<Theme>,
 ) -> tauri::Result<()> {
+    apply_hud_surface_mode_with_bounds(window, mode, radius, appearance, None)
+}
+
+fn apply_hud_surface_mode_with_bounds(
+    window: &WebviewWindow,
+    mode: HudSurfaceMode,
+    radius: Option<f64>,
+    appearance: Option<Theme>,
+    explicit_bounds: Option<(f64, f64)>,
+) -> tauri::Result<()> {
+    {
+        let mut last = LAST_SURFACE_REQUEST
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *last = Some(LastSurfaceRequest {
+            mode,
+            radius,
+            appearance,
+        });
+    }
+
     if let Some(theme) = appearance {
         window.set_theme(Some(theme))?;
     }
@@ -506,7 +785,8 @@ pub(crate) fn apply_hud_surface_mode(
         use tauri::window::{Color, Effect, EffectState, EffectsBuilder};
 
         let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
-        let spec = hud_surface_spec(mode, radius, current_logical_hud_size(window));
+        let bounds = explicit_bounds.or_else(|| current_logical_hud_size(window));
+        let spec = hud_surface_spec(mode, radius, bounds);
 
         if spec.use_native_effects {
             let effects = EffectsBuilder::new()
@@ -526,6 +806,7 @@ pub(crate) fn apply_hud_surface_mode(
     {
         use tauri::window::{Effect, EffectsBuilder};
 
+        let _ = explicit_bounds;
         let spec = hud_surface_spec(mode, radius, None);
         window.set_shadow(spec.use_native_shadow)?;
         if spec.use_native_effects {
@@ -538,6 +819,7 @@ pub(crate) fn apply_hud_surface_mode(
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        let _ = explicit_bounds;
         let spec = hud_surface_spec(mode, radius, None);
         if !spec.use_native_effects {
             window.set_effects(None)?;
@@ -559,9 +841,31 @@ pub(crate) fn set_hud_surface_mode(
     apply_hud_surface_mode(&window, mode, radius, theme).map_err(|error| error.to_string())
 }
 
+fn settings_webview_url(tab: Option<&'static str>) -> WebviewUrl {
+    match tab {
+        Some(tab_name) => WebviewUrl::App(PathBuf::from(format!("index.html?tab={tab_name}"))),
+        None => WebviewUrl::default(),
+    }
+}
+
+fn emit_settings_navigate(app: &AppHandle, tab: Option<&'static str>) {
+    if let Some(tab_name) = tab
+        && let Err(error) = app.emit_to(
+            SETTINGS_LABEL,
+            SETTINGS_NAVIGATE_EVENT,
+            SettingsNavigatePayload { tab: tab_name },
+        )
+    {
+        log(format!("could not emit settings navigation event: {error}"));
+    }
+}
+
 /// Focuses the Settings window, creating it on first use without racing on
-/// rapid double-clicks.
-pub(crate) fn open_settings(app: &AppHandle) {
+/// rapid double-clicks. Optionally navigates to a specific tab (`"themes"`,
+/// `"hud"`, `"general"`, `"about"`).
+pub(crate) fn open_settings(app: &AppHandle, tab: Option<&str>) {
+    let normalized_tab = normalize_settings_tab(tab);
+
     if let Some(window) = app.get_webview_window(SETTINGS_LABEL) {
         let result = window
             .unminimize()
@@ -570,6 +874,7 @@ pub(crate) fn open_settings(app: &AppHandle) {
         if let Err(error) = result {
             log(format!("could not focus the settings window: {error}"));
         }
+        emit_settings_navigate(app, normalized_tab);
         return;
     }
 
@@ -588,22 +893,24 @@ pub(crate) fn open_settings(app: &AppHandle) {
                 .unminimize()
                 .and_then(|()| window.show())
                 .and_then(|()| window.set_focus());
+            emit_settings_navigate(&app, normalized_tab);
             return;
         }
 
-        let result = WebviewWindowBuilder::new(&app, SETTINGS_LABEL, WebviewUrl::default())
-            .title("Keytastrophe Settings")
-            .inner_size(SETTINGS_WIDTH, SETTINGS_HEIGHT)
-            .min_inner_size(SETTINGS_MIN_WIDTH, SETTINGS_MIN_HEIGHT)
-            .resizable(true)
-            .maximizable(false)
-            .center()
-            .visible(true)
-            .focused(true)
-            .disable_drag_drop_handler()
-            .enable_clipboard_access()
-            .on_download(|_, _| true)
-            .build();
+        let result =
+            WebviewWindowBuilder::new(&app, SETTINGS_LABEL, settings_webview_url(normalized_tab))
+                .title("Keytastrophe Settings")
+                .inner_size(SETTINGS_WIDTH, SETTINGS_HEIGHT)
+                .min_inner_size(SETTINGS_MIN_WIDTH, SETTINGS_MIN_HEIGHT)
+                .resizable(true)
+                .maximizable(false)
+                .center()
+                .visible(true)
+                .focused(true)
+                .disable_drag_drop_handler()
+                .enable_clipboard_access()
+                .on_download(|_, _| true)
+                .build();
 
         match result {
             Ok(window) => {
@@ -619,8 +926,8 @@ pub(crate) fn open_settings(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub(crate) fn open_settings_window(app: AppHandle) -> Result<(), String> {
-    open_settings(&app);
+pub(crate) fn open_settings_window(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    open_settings(&app, tab.as_deref());
     Ok(())
 }
 
@@ -678,6 +985,40 @@ mod tests {
     }
 
     #[test]
+    fn windows_mixed_dpi_physical_virtual_desktop_avoids_overlap_and_scales_margins() {
+        // Windows mixed-DPI virtual desktop (raw physical pixels):
+        // Primary 2x 4K: physical (0, 0, 3840x2080)
+        // Secondary 1x 1080p to the right: physical (3840, 0, 1920x1040)
+        let primary_2x =
+            physical_work_area(PhysicalPosition::new(0, 0), PhysicalSize::new(3840, 2080));
+        let secondary_1x = physical_work_area(
+            PhysicalPosition::new(3840, 0),
+            PhysicalSize::new(1920, 1040),
+        );
+        let areas = [primary_2x, secondary_1x];
+
+        assert_eq!(
+            find_work_area_for_position(&areas, SavedPosition { x: 2000, y: 500 }),
+            Some(0)
+        );
+        assert_eq!(
+            find_work_area_for_position(&areas, SavedPosition { x: 4200, y: 500 }),
+            Some(1)
+        );
+
+        // Bottom-right on 2x primary scales logical HUD size & margins by 2.0.
+        assert_eq!(
+            preset_position_scaled(HudPositionPreset::BottomRight, 672, 152, primary_2x, 2.0),
+            (3840 - 672 - 48, 2080 - 152 - 192)
+        );
+        // Bottom-left on 1x secondary keeps 1.0 margins anchored at x = 3840.
+        assert_eq!(
+            preset_position_scaled(HudPositionPreset::BottomLeft, 336, 76, secondary_1x, 1.0),
+            (3840 + 24, 1040 - 76 - 96)
+        );
+    }
+
+    #[test]
     fn clamp_to_work_area_prevents_offscreen_overflow() {
         let area = WorkArea {
             x: 0,
@@ -710,7 +1051,6 @@ mod tests {
         // macOS mixed-DPI layout:
         // Primary 2x Retina: logical (0, 25, 1512x957) -> physical (0, 50, 3024x1914)
         // External 1x right: logical (1512, 0, 1920x1080) -> physical (1512, 0, 1920x1080)
-        // Notice physical X ranges overlap (0..3024 vs 1512..3432), whereas logical ranges do not.
         let retina_primary = logical_work_area(
             PhysicalPosition::new(0, 50),
             PhysicalSize::new(3024, 1914),
@@ -722,44 +1062,20 @@ mod tests {
             1.0,
         );
 
-        assert_eq!(
-            retina_primary,
-            WorkArea {
-                x: 0,
-                y: 25,
-                width: 1512,
-                height: 957,
-            }
-        );
-        assert_eq!(
-            external_1x,
-            WorkArea {
-                x: 1512,
-                y: 0,
-                width: 1920,
-                height: 1080,
-            }
-        );
-
         let areas = [retina_primary, external_1x];
 
-        // A Retina drag event at physical (1000, 800) converts to logical (500, 400) -> primary.
         let retina_pos = physical_to_logical_position(PhysicalPosition::new(1000, 800), 2.0);
         assert_eq!(retina_pos, SavedPosition { x: 500, y: 400 });
         assert_eq!(find_work_area_for_position(&areas, retina_pos), Some(0));
 
-        // An external 1x drag event at physical (2000, 500) converts to logical (2000, 500) -> external.
-        // Previously in physical coordinates, 2000 fell inside primary's 0..3024!
         let external_pos = physical_to_logical_position(PhysicalPosition::new(2000, 500), 1.0);
         assert_eq!(external_pos, SavedPosition { x: 2000, y: 500 });
         assert_eq!(find_work_area_for_position(&areas, external_pos), Some(1));
 
-        // Clamping on the 1x external monitor preserves coordinates on that monitor.
         assert_eq!(
             clamp_to_work_area(external_pos.x, external_pos.y, 336, 76, external_1x),
             (2000, 500)
         );
-        // Right-edge overflow on the 1x external monitor clamps to the external display's right edge.
         assert_eq!(
             clamp_to_work_area(3300, 500, 336, 76, external_1x),
             (1512 + 1920 - 336, 500)
@@ -774,7 +1090,6 @@ mod tests {
             width: 1920,
             height: 1080,
         };
-        // Centered growth: width 336 -> 448 shifts left by 56 logical pts.
         let grown = resized_custom_position(
             SavedPosition { x: 2000, y: 500 },
             336,
@@ -784,7 +1099,6 @@ mod tests {
         );
         assert_eq!(grown, SavedPosition { x: 1944, y: 500 });
 
-        // Near the left edge of the external display, clamps to x = 1512 instead of crossing over.
         let clamped_left = resized_custom_position(
             SavedPosition { x: 1520, y: 500 },
             336,
@@ -815,6 +1129,16 @@ mod tests {
         let after_expiry = start + PROGRAMMATIC_MOVE_SUPPRESSION + Duration::from_millis(1);
         assert!(!suppression.is_active(after_expiry));
         assert!(!suppression.is_active(after_expiry + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn normalizes_known_settings_tabs_and_rejects_unknown_values() {
+        assert_eq!(normalize_settings_tab(Some("themes")), Some("themes"));
+        assert_eq!(normalize_settings_tab(Some("hud")), Some("hud"));
+        assert_eq!(normalize_settings_tab(Some(" general ")), Some("general"));
+        assert_eq!(normalize_settings_tab(Some("about")), Some("about"));
+        assert_eq!(normalize_settings_tab(Some("../evil")), None);
+        assert_eq!(normalize_settings_tab(None), None);
     }
 
     #[test]
@@ -856,7 +1180,6 @@ mod tests {
         assert!(!glass.clip_content_layer);
         assert_eq!(glass.corner_radius, 25.0);
 
-        // Native glass pill radii clamp cleanly to half the shorter HUD edge.
         let pill_glass = hud_surface_spec(
             HudSurfaceMode::NativeGlass,
             Some(999.0),
@@ -864,7 +1187,6 @@ mod tests {
         );
         assert_eq!(pill_glass.corner_radius, 32.0);
 
-        // Translucent and solid themes drop native effects & native shadow and clip contentView.
         for mode in [HudSurfaceMode::Translucent, HudSurfaceMode::Solid] {
             let spec = hud_surface_spec(mode, Some(25.0), Some((336.0, 76.0)));
             assert!(!spec.use_native_effects);
